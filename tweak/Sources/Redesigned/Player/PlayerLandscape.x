@@ -1,11 +1,14 @@
-// Player redesign: the lyrics turn sideways with the phone onto a landscape screen of their own. The cover
-// is on the left with the title, the artist and the controls under it, and the lines are on the right.
+// Player redesign: the lyrics turn sideways with the phone onto a landscape screen of their own, laid out
+// as Spicy Lyrics lays its own out: the cover fills the screen's height on the left, dimmed and fading to
+// black on its trailing edge, and the lines stand large on the right. The title, the artist and a progress
+// bar sit in the bottom leading corner and never fade, and the controls rest over the cover until a touch
+// asks for them.
 // A track without lines keeps the screen: the cover grows to the screen's height with the title and the
 // controls beside it, until a track with lines comes on.
 // The controls fade after a few seconds without a touch and come back at a tap, as in the player: the
-// tap that brings them back lands on a clear shield over the screen, so it never seeks. The button beside
-// the title turns the screen back to portrait, as VoiceOver's escape does, for a phone held flat or on its
-// side; the screen stays shut then until the phone has stood upright again.
+// tap that brings them back lands on a clear shield over the screen, so it never seeks. The button in the
+// top trailing corner turns the screen back to portrait, as VoiceOver's escape does, for a phone held
+// flat or on its side; the screen stays shut then until the phone has stood upright again.
 //
 // Spotify's iPhone Info.plist allows portrait only, and UIKit asks the app delegate's
 // -application:supportedInterfaceOrientationsForWindow: in its place where there is one. So the delegate
@@ -19,10 +22,19 @@
 #import "Shared/Player/PlayerState.h"
 #import "Player.h"
 
-static const CGFloat kSide = 32, kCoverGap = 16, kControlSide = 44, kColumnShare = 0.38;
+static const CGFloat kSide = 32, kCoverGap = 16, kControlSide = 44;
+// The cover's share of the screen's width while the lines stand beside it; the rest is the lines'.
+static const CGFloat kCoverShare = 0.42;
+// The dim over the whole cover, where its fade to black starts, and the bottom shade behind the title's
+// corner: the lines and the title read over the art, as Spicy Lyrics sets them.
+static const CGFloat kCoverShade = 0.35, kCoverFadeFrom = 0.5, kBottomShade = 0.75;
+// The progress bar under the artist: its height and the room the clock labels take under it.
+static const CGFloat kProgressHeight = 4, kProgressGap = 6, kClockHeight = 16, kClockSize = 12;
 // The title and the controls beside the cover of a track without lines.
 static const CGFloat kBareInfoWidth = 300, kBareControlsWidth = 200;
 static const NSTimeInterval kLandscapeRest = 4;
+// The clock the progress bar runs on; position reports come between fires, so it polls.
+static const NSTimeInterval kProgressRest = 0.5;
 
 static UIWindow *sg_window;
 // Shut from the screen: turning the phone again does not reopen it until it has stood upright.
@@ -36,7 +48,12 @@ static BOOL sg_shut;
 @implementation SGRLandscapeLyricsController {
     SGRArtworkField *_field;
     UIImageView *_cover;
+    UIView *_shade;             // the dim over the cover, with the fades into the lines' side and the corner
+    CAGradientLayer *_coverFade, *_bottomShade;
     SGMarqueeLabel *_title, *_artist;
+    UIView *_progressTrack, *_progressFill;
+    UILabel *_elapsed, *_length;
+    NSTimer *_clock;            // the progress bar's own, polling the position
     UIStackView *_controls;
     UIButton *_play, *_close;
     UIView *_stage;   // the lines' own view: the karaoke view dims every sibling it has
@@ -45,6 +62,12 @@ static BOOL sg_shut;
     UITapGestureRecognizer *_hide;   // only while the controls are up
     UIView *_shield;                 // only while they are not: the touch that brings them back
     BOOL _bare;                      // the track playing has no lines: the cover takes the screen
+}
+
+// A position as m:ss, as the player's own clock writes it.
+static NSString *clockTime(double seconds) {
+    NSInteger whole = MAX(0, (NSInteger)llround(seconds));
+    return [NSString stringWithFormat: "%ld:%02ld", (long)(whole / 60), (long)(whole % 60)];
 }
 
 // Portrait once the screen is on its way out, or the scene could not turn back while it fades.
@@ -102,10 +125,27 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
     _cover = [UIImageView new];
     _cover.contentMode = UIViewContentModeScaleAspectFill;
     _cover.clipsToBounds = YES;
-    _cover.layer.cornerRadius = SGRRadiusArtwork;
     _cover.layer.cornerCurve = kCACornerCurveContinuous;
     _cover.image = art;
     [self.view addSubview:_cover];
+
+    // The dim and the fades ride on the cover, so they move with it between the two layouts.
+    _shade = [[UIView alloc] initWithFrame:_cover.bounds];
+    _shade.backgroundColor = [UIColor colorWithWhite:0 alpha:kCoverShade];
+    _shade.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [_cover addSubview:_shade];
+    _coverFade = [CAGradientLayer layer];
+    _coverFade.colors = @[(id)UIColor.clearColor.CGColor, (id)UIColor.blackColor.CGColor];
+    _coverFade.locations = @[@(kCoverFadeFrom), @1];
+    _coverFade.startPoint = CGPointMake(0, 0.5);
+    _coverFade.endPoint = CGPointMake(1, 0.5);
+    [_cover.layer addSublayer:_coverFade];
+    _bottomShade = [CAGradientLayer layer];
+    _bottomShade.colors = @[(id)UIColor.clearColor.CGColor, (id)[UIColor colorWithWhite:0 alpha:kBottomShade].CGColor];
+    _bottomShade.locations = @[@0.5, @1];
+    _bottomShade.startPoint = CGPointMake(0.5, 0);
+    _bottomShade.endPoint = CGPointMake(0.5, 1);
+    [_cover.layer addSublayer:_bottomShade];
 
     // A title or artist too long for the column scrolls, as the player's own do.
     _title = [SGMarqueeLabel new];
@@ -115,9 +155,36 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
     [self applyFonts];
     [self.view addSubview:_title];
     [self.view addSubview:_artist];
-    // Where the Music app keeps a song's ⋯: the way back to the player, for a phone that is not turned back.
+    // Where the Music app keeps a song's minimize: the way back to the player, for a phone that is not
+    // turned back.
     _close = controlButton(@"arrow.down.right.and.arrow.up.left", 17, @"Exit full screen", @selector(turnBack), self);
     [self.view addSubview:_close];
+
+    // The progress bar and its clocks under the artist, always up, as Spicy Lyrics keeps them: they are
+    // the screen's answer to how far the song has run, not a control.
+    _progressTrack = [UIView new];
+    _progressTrack.backgroundColor = [UIColor colorWithWhite:1 alpha:0.25];
+    _progressTrack.layer.cornerRadius = kProgressHeight / 2;
+    _progressTrack.clipsToBounds = YES;
+    _progressFill = [UIView new];
+    _progressFill.backgroundColor = UIColor.whiteColor;
+    _progressFill.layer.cornerRadius = kProgressHeight / 2;
+    [_progressTrack addSubview:_progressFill];
+    [self.view addSubview:_progressTrack];
+    UIFont *clockFont = [UIFont monospacedDigitSystemFontOfSize:kClockSize weight:UIFontWeightMedium];
+    _elapsed = [UILabel new];
+    _elapsed.font = clockFont;
+    _elapsed.textColor = [UIColor colorWithWhite:1 alpha:0.6];
+    _length = [UILabel new];
+    _length.font = clockFont;
+    _length.textColor = [UIColor colorWithWhite:1 alpha:0.6];
+    _length.textAlignment = NSTextAlignmentRight;
+    [self.view addSubview:_elapsed];
+    [self.view addSubview:_length];
+    __weak SGRLandscapeLyricsController *weakClock = self;
+    _clock = [NSTimer scheduledTimerWithTimeInterval:kProgressRest repeats:YES block:^(NSTimer *timer) {
+        [weakClock updateProgress];
+    }];
 
     _play = controlButton(@"pause.fill", 30, @"Pause", @selector(togglePlay), self);
     _controls = [[UIStackView alloc] initWithArrangedSubviews:@[
@@ -156,41 +223,69 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [_rest invalidate];
+    [_clock invalidate];
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    CGRect safe = UIEdgeInsetsInsetRect(self.view.bounds, self.view.safeAreaInsets);
-    CGFloat column = round(safe.size.width * kColumnShare);
-    CGFloat left = CGRectGetMinX(safe) + kSide;
+    CGRect bounds = self.view.bounds;
+    CGRect safe = UIEdgeInsetsInsetRect(bounds, self.view.safeAreaInsets);
     CGFloat titleHeight = ceil(_title.font.lineHeight), artistHeight = ceil(_artist.font.lineHeight);
-    CGFloat textHeight = MAX(titleHeight + artistHeight, kControlSide), controlsHeight = kControlSide;
-    CGFloat side = MIN(column - kSide, safe.size.height - 2 * kSide - textHeight - controlsHeight - 2 * kCoverGap);
-    CGFloat top = CGRectGetMidY(safe) - (side + kCoverGap + textHeight + kCoverGap + controlsHeight) / 2;
-    _cover.frame = CGRectMake(left, top, side, side);
-    // The close button at the text's trailing end, its glyph (about 20pt in the 44pt square) at the cover's edge.
-    CGFloat textTop = CGRectGetMaxY(_cover.frame) + kCoverGap;
-    _close.frame = CGRectMake(left + side - kControlSide + 12, textTop + (textHeight - kControlSide) / 2, kControlSide, kControlSide);
-    _title.frame = CGRectMake(left, textTop + (textHeight - titleHeight - artistHeight) / 2, side - kControlSide, titleHeight);
-    _artist.frame = CGRectMake(left, CGRectGetMaxY(_title.frame), side - kControlSide, artistHeight);
-    _controls.frame = CGRectMake(left + side * 0.1, textTop + textHeight + kCoverGap, side * 0.8, controlsHeight);
-    CGFloat linesLeft = left + side + kSide;
-    _stage.frame = CGRectMake(linesLeft, CGRectGetMinY(safe), CGRectGetMaxX(safe) - linesLeft, safe.size.height);
-    _lyrics.frame = _stage.bounds;
-    if (!_bare) return;
+    CGFloat controlsHeight = kControlSide;
+    BOOL bare = _bare;
+    // The art's dressing is the lines' layout's: dimmed, unfaded cornered again when the cover is alone.
+    _cover.layer.cornerRadius = bare ? SGRRadiusArtwork : 0;
+    _shade.hidden = _coverFade.hidden = _bottomShade.hidden = bare;
+    _progressTrack.hidden = _elapsed.hidden = _length.hidden = bare;
+    if (!bare) {
+        // The cover fills the screen's height on the left and fades out to the right; the lines stand on
+        // the rest, and the title, artist and progress sit in the bottom leading corner over the art.
+        CGFloat coverWidth = round(bounds.size.width * kCoverShare);
+        _cover.frame = CGRectMake(0, 0, coverWidth, bounds.size.height);
+        _coverFade.frame = _cover.bounds;
+        _bottomShade.frame = _cover.bounds;
+        CGFloat left = CGRectGetMinX(safe) + kSide;
+        CGFloat infoWidth = coverWidth - left - kSide;
+        CGFloat timesTop = CGRectGetMaxY(safe) - kClockHeight - kCoverGap;
+        CGFloat barTop = timesTop - kProgressGap - kProgressHeight;
+        _progressTrack.frame = CGRectMake(left, barTop, infoWidth, kProgressHeight);
+        _elapsed.frame = CGRectMake(left, timesTop, infoWidth / 2, kClockHeight);
+        _length.frame = CGRectMake(left + infoWidth / 2, timesTop, infoWidth / 2, kClockHeight);
+        _artist.frame = CGRectMake(left, barTop - kCoverGap - artistHeight, infoWidth, artistHeight);
+        _title.frame = CGRectMake(left, CGRectGetMinY(_artist.frame) - titleHeight, infoWidth, titleHeight);
+        _controls.frame = CGRectMake(round((coverWidth - 200) / 2), CGRectGetMidY(safe) - controlsHeight / 2, 200, controlsHeight);
+        _close.frame = CGRectMake(CGRectGetMaxX(safe) - kControlSide - kCoverGap, CGRectGetMinY(safe) + kCoverGap, kControlSide, kControlSide);
+        CGFloat linesLeft = coverWidth;
+        _stage.frame = CGRectMake(linesLeft, CGRectGetMinY(safe), CGRectGetMaxX(safe) - linesLeft - kCoverGap, safe.size.height);
+        _lyrics.frame = _stage.bounds;
+        [self updateProgress];
+        return;
+    }
 
     // The cover at the screen's height and the title and controls beside it, the two centered as one. The
     // lines keep their place above, so they come back from where they will stand.
-    side = safe.size.height - 2 * kSide;
+    CGFloat side = safe.size.height - 2 * kSide;
     CGFloat info = MIN(kBareInfoWidth, safe.size.width - 3 * kSide - side);
     CGFloat x = CGRectGetMidX(safe) - (side + kSide + info) / 2;
     _cover.frame = CGRectMake(x, CGRectGetMidY(safe) - side / 2, side, side);
     CGFloat infoLeft = x + side + kSide;
-    textTop = CGRectGetMidY(safe) - (textHeight + kCoverGap + controlsHeight) / 2;
+    CGFloat textHeight = MAX(titleHeight + artistHeight, kControlSide);
+    CGFloat textTop = CGRectGetMidY(safe) - (textHeight + kCoverGap + controlsHeight) / 2;
     _close.frame = CGRectMake(infoLeft + info - kControlSide + 12, textTop + (textHeight - kControlSide) / 2, kControlSide, kControlSide);
     _title.frame = CGRectMake(infoLeft, textTop + (textHeight - titleHeight - artistHeight) / 2, info - kControlSide, titleHeight);
     _artist.frame = CGRectMake(infoLeft, CGRectGetMaxY(_title.frame), info - kControlSide, artistHeight);
     _controls.frame = CGRectMake(infoLeft, textTop + textHeight + kCoverGap, MIN(kBareControlsWidth, info), controlsHeight);
+}
+
+// The bar's fill and the two clocks, from the last state the player reported. The position runs on by
+// itself between reports (Headers/SPTPlayer.h), so a slow poll keeps up.
+- (void)updateProgress {
+    SPTPlayerState *state = SGPlayerState();
+    CGFloat duration = state.duration;
+    CGFloat share = duration > 0 ? MIN(MAX(state.position / duration, 0), 1) : 0;
+    _progressFill.frame = CGRectMake(0, 0, _progressTrack.bounds.size.width * share, kProgressHeight);
+    _elapsed.text = clockTime(state.position);
+    _length.text = clockTime(duration);
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -259,6 +354,7 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
         [UIImageSymbolConfiguration configurationWithPointSize:30 weight:UIImageSymbolWeightBold]] forState:UIControlStateNormal];
     _play.accessibilityLabel = state.isPaused ? @"Play" : @"Pause";
     _field.motionHeld = state.isPaused;
+    [self updateProgress];
     // A pause brings the controls back and keeps them; playing again, from here or anywhere, starts the
     // clock. The tap on the play button cannot: the state saying so arrives a beat after it.
     if (state.isPaused) [self setControlsShown:YES];
@@ -320,8 +416,10 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
     }
     // Back at a tap with the Kit's response, from where a fade out is; they go with the slow fade, as the
     // portrait player's do (PlayerLyrics.x).
+    // The title, the artist and the progress stay: they are the screen's reading of the song, not
+    // controls, and Spicy Lyrics keeps its own up the same way.
     SGRAnimate(shown ? SGRMotionRespond : SGRMotionFade, ^{
-        for (UIView *view in @[self->_controls, self->_close, self->_title, self->_artist]) view.alpha = shown ? 1 : 0;
+        for (UIView *view in @[self->_controls, self->_close]) view.alpha = shown ? 1 : 0;
         self->_lyrics.extrasHidden = !shown;
     }, nil);
     if (shown) [self restartRest];
