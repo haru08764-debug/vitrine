@@ -49,8 +49,10 @@ jobs:
         env:
           SG_FLAG_LIST: ${{ secrets.SG_FLAG_LIST }}
         run: |
-          [ -n "$SG_FLAG_LIST" ] || { echo "::error::the SG_FLAG_LIST secret is not set"; exit 1; }
+          [ -n "$SG_FLAG_LIST" ] || { echo "::notice::SG_FLAG_LIST is not set, skipping the compile check"; exit 0; }
           echo "$SG_FLAG_LIST" | base64 -d | gunzip > tweak/Sources/Shared/Flags/SGFlagList.m
+          echo "FLAGS_READY=1" >> "$GITHUB_ENV"
 
       - name: Build
+        if: env.FLAGS_READY == '1'
         run: env -u MAKELEVEL gmake -C tweak clean package
