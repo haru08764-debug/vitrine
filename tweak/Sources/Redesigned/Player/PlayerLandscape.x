@@ -1,6 +1,6 @@
 // Player redesign: the lyrics turn sideways with the phone onto a landscape screen of their own, laid out
-// as Spicy Lyrics lays its own out: the cover fills the screen's height on the left, dimmed and fading to
-// black on its trailing edge, and the lines stand large on the right. The title, the artist and a progress
+// as Spicy Lyrics lays its own out: the cover fills the screen's height on the left, dimmed, its trailing
+// edge dissolving into the blurred art behind the lines that stand large on the right. The title, the artist and a progress
 // bar sit in the bottom leading corner and never fade, and the controls rest over the cover until a touch
 // asks for them.
 // A track without lines keeps the screen: the cover grows to the screen's height with the title and the
@@ -25,8 +25,8 @@
 static const CGFloat kSide = 32, kCoverGap = 16, kControlSide = 44;
 // The cover's share of the screen's width while the lines stand beside it; the rest is the lines'.
 static const CGFloat kCoverShare = 0.42;
-// The dim over the whole cover, where its fade to black starts, and the bottom shade behind the title's
-// corner: the lines and the title read over the art, as Spicy Lyrics sets them.
+// The dim over the whole cover, where its dissolve into the blurred art starts, and the bottom shade
+// behind the title's corner: the lines and the title read over the art, as Spicy Lyrics sets them.
 static const CGFloat kCoverShade = 0.35, kCoverFadeFrom = 0.5, kBottomShade = 0.75;
 // The progress bar under the artist: its height and the room the clock labels take under it.
 static const CGFloat kProgressHeight = 4, kProgressGap = 6, kClockHeight = 16, kClockSize = 12;
@@ -48,7 +48,7 @@ static BOOL sg_shut;
 @implementation SGRLandscapeLyricsController {
     SGRArtworkField *_field;
     UIImageView *_cover;
-    UIView *_shade;             // the dim over the cover, with the fades into the lines' side and the corner
+    UIView *_shade;             // the dim over the cover, dissolving with it into the lines' side
     CAGradientLayer *_coverFade, *_bottomShade;
     SGMarqueeLabel *_title, *_artist;
     UIView *_progressTrack, *_progressFill;
@@ -129,17 +129,18 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
     _cover.image = art;
     [self.view addSubview:_cover];
 
-    // The dim and the fades ride on the cover, so they move with it between the two layouts.
+    // The dim rides on the cover, so it moves with it between the two layouts. The trailing edge's fade
+    // is the cover's mask, not a black gradient over it: the art dissolves into the field's blurred self
+    // behind the lines, the way Spicy Lyrics lets its own art blur out under them.
     _shade = [[UIView alloc] initWithFrame:_cover.bounds];
     _shade.backgroundColor = [UIColor colorWithWhite:0 alpha:kCoverShade];
     _shade.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [_cover addSubview:_shade];
     _coverFade = [CAGradientLayer layer];
-    _coverFade.colors = @[(id)UIColor.clearColor.CGColor, (id)UIColor.blackColor.CGColor];
+    _coverFade.colors = @[(id)UIColor.whiteColor.CGColor, (id)UIColor.clearColor.CGColor];
     _coverFade.locations = @[@(kCoverFadeFrom), @1];
     _coverFade.startPoint = CGPointMake(0, 0.5);
     _coverFade.endPoint = CGPointMake(1, 0.5);
-    [_cover.layer addSublayer:_coverFade];
     _bottomShade = [CAGradientLayer layer];
     _bottomShade.colors = @[(id)UIColor.clearColor.CGColor, (id)[UIColor colorWithWhite:0 alpha:kBottomShade].CGColor];
     _bottomShade.locations = @[@0.5, @1];
@@ -235,10 +236,11 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
     BOOL bare = _bare;
     // The art's dressing is the lines' layout's: dimmed, unfaded cornered again when the cover is alone.
     _cover.layer.cornerRadius = bare ? SGRRadiusArtwork : 0;
-    _shade.hidden = _coverFade.hidden = _bottomShade.hidden = bare;
+    _cover.layer.mask = bare ? nil : _coverFade;
+    _shade.hidden = _bottomShade.hidden = bare;
     _progressTrack.hidden = _elapsed.hidden = _length.hidden = bare;
     if (!bare) {
-        // The cover fills the screen's height on the left and fades out to the right; the lines stand on
+        // The cover fills the screen's height on the left and dissolves to the right; the lines stand on
         // the rest, and the title, artist and progress sit in the bottom leading corner over the art.
         CGFloat coverWidth = round(bounds.size.width * kCoverShare);
         _cover.frame = CGRectMake(0, 0, coverWidth, bounds.size.height);
