@@ -67,7 +67,7 @@ static BOOL sg_shut;
 // A position as m:ss, as the player's own clock writes it.
 static NSString *clockTime(double seconds) {
     NSInteger whole = MAX(0, (NSInteger)llround(seconds));
-    return [NSString stringWithFormat: "%ld:%02ld", (long)(whole / 60), (long)(whole % 60)];
+    return [NSString stringWithFormat: @"%ld:%02ld", (long)(whole / 60), (long)(whole % 60)];
 }
 
 // Portrait once the screen is on its way out, or the scene could not turn back while it fades.
