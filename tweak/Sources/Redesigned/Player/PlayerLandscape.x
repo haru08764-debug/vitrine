@@ -5,6 +5,9 @@
 // asks for them.
 // A track without lines keeps the screen: the cover grows to the screen's height with the title and the
 // controls beside it, until a track with lines comes on.
+// A track with moving artwork (its Canvas or Apple Music's animated cover) plays it where the cover stands,
+// dimmed and dissolving with it; a track without one keeps its still cover, as the player does
+// (PlayerMotion.x).
 // The controls fade after a few seconds without a touch and come back at a tap, as in the player: the
 // tap that brings them back lands on a clear shield over the screen, so it never seeks. The button in the
 // top trailing corner turns the screen back to portrait, as VoiceOver's escape does, for a phone held
@@ -14,12 +17,15 @@
 // -application:supportedInterfaceOrientationsForWindow: in its place where there is one. So the delegate
 // answers landscape for this screen's own window and portrait for every other, and the scene is asked to
 // turn while the window is up. Spotify's own windows never turn.
+#import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Redesigned/Lyrics/SGRKaraokeView.h"
+#import "Shared/AnimatedArtwork/AnimatedArtwork.h"
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/Player/PlayerState.h"
+#import "Shared/Player/SGLastTrack.h"
 #import "Player.h"
 
 static const CGFloat kSide = 32, kCoverGap = 16, kControlSide = 44;
@@ -58,6 +64,10 @@ static BOOL sg_shut;
     UIButton *_play, *_close;
     UIView *_stage;   // the lines' own view: the karaoke view dims every sibling it has
     SGRKaraokeView *_lyrics;
+    AVQueuePlayer *_motionPlayer;
+    AVPlayerLooper *_motionLooper;
+    AVPlayerLayer *_motion;   // the moving cover: over the still art, under the dim, masked with the cover
+    NSString *_motionTrack;   // the track whose clip was asked for, so a state asks once
     NSTimer *_rest;
     UITapGestureRecognizer *_hide;   // only while the controls are up
     UIView *_shield;                 // only while they are not: the touch that brings them back
@@ -128,6 +138,11 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
     _cover.layer.cornerCurve = kCACornerCurveContinuous;
     _cover.image = art;
     [self.view addSubview:_cover];
+
+    // The moving cover plays over the still art and under the dim, so the mask dissolves it with the cover.
+    _motion = [AVPlayerLayer layer];
+    _motion.videoGravity = AVLayerVideoGravityResizeAspectFill;
+    [_cover.layer insertSublayer:_motion atIndex:0];
 
     // The dim rides on the cover, so it moves with it between the two layouts. The trailing edge's fade
     // is the cover's mask, not a black gradient over it: the art dissolves into the field's blurred self
@@ -219,6 +234,11 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
     // The shield is hidden from VoiceOver, so turning it on brings the controls back and keeps them.
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(wake)
                                                name:UIAccessibilityVoiceOverStatusDidChangeNotification object:nil];
+    // The moving cover holds while the app is not in front and comes back with it.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateMotionPlayback)
+                                               name:UIApplicationWillResignActiveNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateMotionPlayback)
+                                               name:UIApplicationDidBecomeActiveNotification object:nil];
 }
 
 - (void)dealloc {
@@ -246,6 +266,7 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
         _cover.frame = CGRectMake(0, 0, coverWidth, bounds.size.height);
         _coverFade.frame = _cover.bounds;
         _bottomShade.frame = _cover.bounds;
+        [self layOutMotion];
         CGFloat left = CGRectGetMinX(safe) + kSide;
         CGFloat infoWidth = coverWidth - left - kSide;
         CGFloat timesTop = CGRectGetMaxY(safe) - kClockHeight - kCoverGap;
@@ -270,6 +291,7 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
     CGFloat info = MIN(kBareInfoWidth, safe.size.width - 3 * kSide - side);
     CGFloat x = CGRectGetMidX(safe) - (side + kSide + info) / 2;
     _cover.frame = CGRectMake(x, CGRectGetMidY(safe) - side / 2, side, side);
+    [self layOutMotion];
     CGFloat infoLeft = x + side + kSide;
     CGFloat textHeight = MAX(titleHeight + artistHeight, kControlSide);
     CGFloat textTop = CGRectGetMidY(safe) - (textHeight + kCoverGap + controlsHeight) / 2;
@@ -288,6 +310,62 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
     _progressFill.frame = CGRectMake(0, 0, _progressTrack.bounds.size.width * share, kProgressHeight);
     _elapsed.text = clockTime(state.position);
     _length.text = clockTime(duration);
+}
+
+// The moving cover fills the cover, whatever its shape; the video's gravity crops it. A layer's frame
+// animates with the view's layout without this.
+- (void)layOutMotion {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _motion.frame = _cover.bounds;
+    [CATransaction commit];
+}
+
+// The clip runs while the screen is in front and the song is on, and holds otherwise, as the player's own
+// does (PlayerMotion.x).
+- (void)updateMotionPlayback {
+    if (!_motionPlayer) return;
+    if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive && !SGPlayerState().isPaused) [_motionPlayer play];
+    else [_motionPlayer pause];
+}
+
+// The track's moving artwork, asked for once a track and let go when it has none or motion is held off:
+// under Reduce Motion or Low Power Mode the still cover stays, as the player's own does. The last track
+// played is not the one on, so only a track Spotify has now is walked. A Canvas that turns up after the
+// walk is the player's follower's find, not this one's: the next track's ask picks it up from the store.
+- (void)updateMotionFor:(SPTPlayerState *)state {
+    SGShownTrack *shown = SGShownTrackNow();
+    NSString *uri = shown.current ? shown.uri : nil;
+    if (uri == _motionTrack || [uri isEqualToString:_motionTrack]) return;
+    _motionTrack = uri;
+    [self setMotionFile:nil];
+    if (!uri || SGRReduceMotion() || NSProcessInfo.processInfo.lowPowerModeEnabled) return;
+    __weak SGRLandscapeLyricsController *weakSelf = self;
+    SGMotionClipFor(uri, shown.canvasURL, shown.artist, shown.album, SGMotionTall, SGMotionPixels(),
+                    ^(NSURL *file, NSString *source) {
+        SGRLandscapeLyricsController *strongSelf = weakSelf;
+        if (!strongSelf || ![uri isEqualToString:strongSelf->_motionTrack]) return;
+        [strongSelf setMotionFile:file];
+        if (file) SGLog(@"redesign player: the landscape cover moves, %@ from %@", file.lastPathComponent, source);
+        else SGLog(@"redesign player: no moving artwork for the landscape cover");
+    });
+}
+
+// A clip loops muted where the cover stands; nil brings the still cover back.
+- (void)setMotionFile:(NSURL *)file {
+    [_motionPlayer pause];
+    if (!file) {
+        _motionPlayer = nil;
+        _motionLooper = nil;
+        _motion.player = nil;
+        return;
+    }
+    _motionPlayer = [AVQueuePlayer new];
+    _motionPlayer.muted = YES;
+    _motionPlayer.preventsDisplaySleepDuringVideoPlayback = NO;
+    _motionLooper = [AVPlayerLooper playerLooperWithPlayer:_motionPlayer templateItem:[AVPlayerItem playerItemWithURL:file]];
+    _motion.player = _motionPlayer;
+    [self updateMotionPlayback];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -356,6 +434,8 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
         [UIImageSymbolConfiguration configurationWithPointSize:30 weight:UIImageSymbolWeightBold]] forState:UIControlStateNormal];
     _play.accessibilityLabel = state.isPaused ? @"Play" : @"Pause";
     _field.motionHeld = state.isPaused;
+    [self updateMotionPlayback];
+    [self updateMotionFor:state];
     [self updateProgress];
     // A pause brings the controls back and keeps them; playing again, from here or anywhere, starts the
     // clock. The tap on the play button cannot: the state saying so arrives a beat after it.
