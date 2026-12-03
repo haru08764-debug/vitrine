@@ -40,6 +40,8 @@ typedef struct {
     // A translator that takes the lines themselves (Google Translate): this many lines a request, so a long song is
     // asked a batch at a time. 0 for a conversation model, asked once with the whole prompt.
     NSUInteger segments;
+    // Needs no API key (the unofficial endpoint Google's own translate page uses). Left out of an entry: NO.
+    BOOL keyless;
 } SGAIProvider;
 
 static NSString *filtered(NSString *speaker) { return [NSString stringWithFormat:@"%@'s filters blocked this song's lyrics.", speaker]; }
@@ -234,6 +236,36 @@ static NSString *googleAnswer(NSDictionary *reply, NSString *speaker, NSString *
     return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:lines options:0 error:nil] encoding:NSUTF8StringEncoding];
 }
 
+// Google Translate without a key: the endpoint its own web page asks, one line a request, the answer a nested array
+// whose first entry holds the translated pieces: [[["translated", "original", ...], ...], ...]. It is not an API
+// Google promises, so it can be limited or changed without notice; the Cloud Translation provider is the supported one.
+static NSMutableURLRequest *googleFreeRequest(NSString *model, NSString *prompt, NSArray<NSString *> *lines, NSString *languageTag,
+                                              NSString *key, BOOL plain) {
+    static NSCharacterSet *allowed;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        allowed = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"];
+    });
+    NSString *text = [(lines.firstObject ?: @"") stringByAddingPercentEncodingWithAllowedCharacters:allowed];
+    NSURL *url = text ? [NSURL URLWithString:[NSString stringWithFormat:
+        @"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=%@&dt=t&q=%@",
+        googleLanguage(languageTag ?: @"en"), text]] : nil;
+    if (!url) return nil;
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    request.timeoutInterval = 30;
+    return request;
+}
+
+// The pieces of the one line, joined, handed on as the JSON array of one string a model's answer is read as.
+// (SGAITranslationsIn wraps the reply's top-level array under "array".)
+static NSString *googleFreeAnswer(NSDictionary *reply, NSString *speaker, NSString **stopped) {
+    id pieces = dig(reply, @[@"array", @0]);
+    if (![pieces isKindOfClass:NSArray.class]) return nil;
+    NSMutableString *text = [NSMutableString string];
+    for (id piece in pieces) [text appendString:string(dig(piece, @[@0])) ?: @""];
+    return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:@[text] options:0 error:nil] encoding:NSUTF8StringEncoding];
+}
+
 static const SGAIProvider kProviders[] = {
     {@"gemini", @"Gemini", @"Google", @"Vitrine.Gemini",
      @"Translate with Gemini sends the song's lyrics to Google, on your own key from Google AI Studio. The key stays on this iPhone.",
@@ -248,6 +280,10 @@ static const SGAIProvider kProviders[] = {
      @"",   // no prompt: the lines and their language are the whole request
      // No model to pick: the API's default one, named only so the provider reads as set up.
      {@"nmt"}, {@"Neural (nmt)"}, NO, {nil}, googleRequest, googleAnswer, 100},
+    {@"googlefree", @"Google Translate (no key)", @"Google", @"Vitrine.GoogleFree",
+     @"",   // no key to ask for
+     @"",   // no prompt: the line and its language are the whole request
+     {@"web"}, {@"Web (no key)"}, NO, {nil}, googleFreeRequest, googleFreeAnswer, 1, YES},
     {@"openai", @"OpenAI-compatible", nil, @"Vitrine.OpenAI",
      @"Sends the song's lyrics to the server below: OpenAI's own unless you name another, such as OpenRouter, or an "
      @"Ollama on your network (http works for local addresses). The key stays on this iPhone; for a server without "
@@ -358,7 +394,7 @@ static NSString *fingerprint(NSString *text) {
 
 BOOL SGAITranslatorReady(void) {
     const SGAIProvider *p = chosen();
-    return storedSecret(p, kKeyAccount) && model(p) && (!isOpenAI(p) || openAIServer());
+    return (p->keyless || storedSecret(p, kKeyAccount)) && model(p) && (!isOpenAI(p) || openAIServer());
 }
 
 NSString *SGAITranslatorName(void) {
@@ -442,7 +478,8 @@ static id linesIn(NSString *text) {
 NSArray<NSString *> *SGAITranslationsIn(NSString *provider, id root, NSInteger status, NSError *error, NSUInteger count, NSString **problem) {
     const SGAIProvider *p = providerFor(provider) ?: &kProviders[0];
     NSString *who = speaker(p);
-    NSDictionary *reply = [root isKindOfClass:NSDictionary.class] ? root : nil;
+    // The keyless endpoint answers with an array at the top; it is read from under "array".
+    NSDictionary *reply = [root isKindOfClass:NSDictionary.class] ? root : [root isKindOfClass:NSArray.class] ? @{@"array": root} : nil;
     NSString *stopped = nil;
     NSArray *lines = status == 200 ? linesIn(p->answer(reply, who, &stopped)) : nil;
     if (lines.count == count) {
@@ -460,7 +497,8 @@ NSArray<NSString *> *SGAITranslationsIn(NSString *provider, id root, NSInteger s
         *problem = says.length ? [NSString stringWithFormat:@"%@ did not take the request: %@", who, says]
                                : [NSString stringWithFormat:@"%@ did not take the request (%ld).", who, (long)status];
     } else if (status == 429) {
-        *problem = [NSString stringWithFormat:@"%@'s limit for this key is reached for now.", who];
+        *problem = p->keyless ? [NSString stringWithFormat:@"%@ is limiting free requests for now. Try again in a minute.", who]
+                              : [NSString stringWithFormat:@"%@'s limit for this key is reached for now.", who];
     } else if (status >= 500) {
         *problem = [NSString stringWithFormat:@"%@ is busy right now. Try again in a minute.", who];
     } else if (status != 200) {
@@ -515,6 +553,84 @@ void SGLyricsForgetAITranslation(NSString *trackID, NSString *languageTag) {
     for (NSString *memo in sg_done.allKeys) if ([memo hasPrefix:song]) [sg_done removeObjectForKey:memo];
 }
 
+#pragma mark - the line cache
+
+// What a translator that takes the lines themselves has translated, kept on disk by provider, language and the
+// line's text: a line sung twice is asked once, a line another song has is not asked again, and a song that failed
+// halfway starts from where it stopped. Each entry is [translation, seconds it was last made or used]; the oldest go
+// past kCacheLimit. Read and changed on the main thread only; the file is written a moment after the last change.
+#define SGKeyLyricsTranslationCache @"spotifyglass.lyrics.translationCache"
+static const NSUInteger kCacheLimit = 20000;
+static NSMutableDictionary<NSString *, NSArray *> *sg_lines;
+static BOOL sg_lineSaveQueued;
+
+static NSURL *lineCacheURL(void) {
+    NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    return [caches URLByAppendingPathComponent:@"vitrine-line-translations.json"];
+}
+
+static dispatch_queue_t lineCacheQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ queue = dispatch_queue_create("vitrine.line-translations", DISPATCH_QUEUE_SERIAL); });
+    return queue;
+}
+
+static NSString *lineKey(const SGAIProvider *p, NSString *languageTag, NSString *text) {
+    return [NSString stringWithFormat:@"%@|%@|%@", p->tag, googleLanguage(languageTag ?: @"en"), text];
+}
+
+static NSMutableDictionary<NSString *, NSArray *> *lineCache(void) {
+    if (sg_lines) return sg_lines;
+    sg_lines = [NSMutableDictionary dictionary];
+    NSData *data = [NSData dataWithContentsOfURL:lineCacheURL()];
+    id stored = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if ([stored isKindOfClass:NSDictionary.class]) {
+        for (NSString *key in stored) {
+            NSArray *entry = stored[key];
+            if ([entry isKindOfClass:NSArray.class] && entry.count == 2 && [entry[0] isKindOfClass:NSString.class] && [entry[1] isKindOfClass:NSNumber.class]) {
+                sg_lines[key] = entry;
+            }
+        }
+    }
+    return sg_lines;
+}
+
+static void saveLineCacheSoon(void) {
+    if (sg_lineSaveQueued) return;
+    sg_lineSaveQueued = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        sg_lineSaveQueued = NO;
+        NSDictionary *snapshot = [lineCache() copy];
+        dispatch_async(lineCacheQueue(), ^{
+            NSData *data = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:nil];
+            if (data) [data writeToURL:lineCacheURL() options:NSDataWritingAtomic error:nil];
+        });
+    });
+}
+
+// Remembers the lines a batch was asked for, with what came back. A line that came back empty is not kept.
+static void rememberLines(const SGAIProvider *p, NSString *languageTag, NSArray<NSString *> *texts, NSArray<NSString *> *translations) {
+    if (!SGEnabled(SGKeyLyricsTranslationCache) || texts.count != translations.count) return;
+    NSMutableDictionary<NSString *, NSArray *> *cache = lineCache();
+    NSNumber *now = @((long long)NSDate.date.timeIntervalSince1970);
+    for (NSUInteger i = 0; i < texts.count; i++) {
+        if (translations[i].length) cache[lineKey(p, languageTag, texts[i])] = @[translations[i], now];
+    }
+    if (cache.count > kCacheLimit) {
+        NSArray<NSString *> *oldest = [cache keysSortedByValueUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) {
+            return [a[1] compare:b[1]];
+        }];
+        for (NSUInteger i = 0; i < cache.count - kCacheLimit * 4 / 5; i++) [cache removeObjectForKey:oldest[i]];
+    }
+    saveLineCacheSoon();
+}
+
+static void forgetLines(void) {
+    sg_lines = [NSMutableDictionary dictionary];
+    dispatch_async(lineCacheQueue(), ^{ [NSFileManager.defaultManager removeItemAtURL:lineCacheURL() error:nil]; });
+}
+
 // A translator that takes the lines themselves is asked a batch at a time: Cloud Translation's request holds 128
 // lines and 30,000 characters, so a song goes 100 lines and 20,000 characters at a time, each answer read into the
 // lines it was asked for and the next batch sent after it. A batch that fails ends the song, and none of it shows:
@@ -550,6 +666,7 @@ static void askInBatches(const SGAIProvider *p, NSString *modelID, NSString *key
             return;
         }
         for (NSUInteger i = 0; i < indices.count; i++) out[indices[i].unsignedIntegerValue] = translations[i];
+        dispatch_async(dispatch_get_main_queue(), ^{ rememberLines(p, languageTag, chunk, translations); });
         askInBatches(p, modelID, key, texts, wanted, languageTag, at, out, done);
     });
 }
@@ -557,7 +674,7 @@ static void askInBatches(const SGAIProvider *p, NSString *modelID, NSString *key
 void SGLyricsTranslateWithAI(NSString *trackID, NSArray<SGKaraokeLine *> *lines, NSString *languageTag,
                              void (^done)(NSArray<NSString *> *translations, NSString *error)) {
     const SGAIProvider *p = chosen();
-    NSString *key = storedSecret(p, kKeyAccount), *modelID = model(p), *template = promptTemplate();
+    NSString *key = p->keyless ? @"" : storedSecret(p, kKeyAccount), *modelID = model(p), *template = promptTemplate();
     if (!key || !modelID) {
         done(nil, [NSString stringWithFormat:@"Add a %@ API key%@ on the Lyrics page first.", p->name, modelID ? @"" : @" and a model"]);
         return;
@@ -574,16 +691,32 @@ void SGLyricsTranslateWithAI(NSString *trackID, NSArray<SGKaraokeLine *> *lines,
     // A translator that takes the lines themselves: no prompt goes, and a line with no words needs none, so it keeps
     // its place and only the others are asked, a batch at a time.
     if (p->segments) {
-        NSMutableArray<NSNumber *> *wanted = [NSMutableArray array];
+        NSMutableArray<NSNumber *> *wanted = [NSMutableArray array], *repeats = [NSMutableArray array];
         NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:texts.count];
+        NSMutableDictionary<NSString *, NSNumber *> *first = [NSMutableDictionary dictionary];
+        NSMutableDictionary<NSString *, NSArray *> *cache = SGEnabled(SGKeyLyricsTranslationCache) ? lineCache() : nil;
+        NSUInteger kept = 0;
         for (NSUInteger i = 0; i < texts.count; i++) {
-            if ([texts[i] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) [wanted addObject:@(i)];
             [out addObject:@""];
+            if (![texts[i] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) continue;
+            NSArray *hit = cache[lineKey(p, languageTag, texts[i])];
+            if (hit) {
+                out[i] = hit[0];
+                kept++;
+            } else if (first[texts[i]]) {
+                [repeats addObject:@(i)];   // the same words as an earlier line: asked once, copied after
+            } else {
+                first[texts[i]] = @(i);
+                [wanted addObject:@(i)];
+            }
         }
-        SGLog(@"ai: asking %@ %lu lines into %@", p->tag, (unsigned long)wanted.count, languageTag);
+        SGLog(@"ai: asking %@ %lu lines into %@ (%lu kept from before)", p->tag, (unsigned long)wanted.count, languageTag, (unsigned long)kept);
         askInBatches(p, modelID, key, texts, wanted, languageTag, 0, out, ^(NSArray<NSString *> *translations, NSString *problem) {
             SGLog(@"ai: %@ %@ lines into %@: %@", p->tag, @(texts.count), languageTag, translations ? @"translated" : problem);
-            if (translations && trackID) sg_done[memo] = translations;
+            if (translations) {
+                for (NSNumber *index in repeats) out[index.unsignedIntegerValue] = out[first[texts[index.unsignedIntegerValue]].unsignedIntegerValue];
+                if (trackID) sg_done[memo] = translations;
+            }
             done(translations, problem);
         });
         return;
@@ -867,5 +1000,22 @@ NSArray<SGModRow *> *SGAITranslatorRows(void) {
         [SGTopController() presentViewController:nav animated:YES completion:nil];
     });
     prompt.visible = models.visible;
-    return @[provider, key, models, prompt];
+    // The keyless provider has no key to set.
+    key.visible = ^BOOL{ return !chosen()->keyless; };
+    // The line cache is for the translators that take lines themselves, and has a row to clear it.
+    SGModRow *cache = SGSwitchRow(@"Cache translations", @"Lines Google Translate has translated are kept on this iPhone, so a repeated line is not asked again", SGKeyLyricsTranslationCache);
+    cache.visible = ^BOOL{ return chosen()->segments > 0; };
+    SGModRow *cleared = SGStatActionRow(@"Translation cache", @"The lines kept by the switch above", ^NSString *{
+        NSUInteger count = lineCache().count;
+        return count ? [NSString stringWithFormat:@"%lu lines", (unsigned long)count] : @"None";
+    }, ^{
+        if (!lineCache().count) return;
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Clear the translation cache?"
+            message:@"Lines are asked again the next time a song is translated. Saved translations stay." preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Clear" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) { forgetLines(); }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+        [SGTopController() presentViewController:alert animated:YES completion:nil];
+    });
+    cleared.visible = cache.visible;
+    return @[provider, key, models, prompt, cache, cleared];
 }
