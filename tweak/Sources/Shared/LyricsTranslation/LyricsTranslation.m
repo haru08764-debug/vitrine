@@ -1,5 +1,6 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <Security/Security.h>
+#import <NaturalLanguage/NaturalLanguage.h>
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
 #import "Settings/SGPageStyle.h"
@@ -1018,4 +1019,63 @@ NSArray<SGModRow *> *SGAITranslatorRows(void) {
     });
     cleared.visible = cache.visible;
     return @[provider, key, models, prompt, cache, cleared];
+}
+
+#pragma mark - the next song, ahead
+
+SGModRow *SGTranslateAheadRow(void) {
+    return SGOptionRow(@"Translate the next song ahead", @"The AI translator translates the next song while this one plays and keeps it. Sends its lyrics to the provider without a tap",
+                       SGKeyLyricsTranslateAhead);
+}
+
+void SGLyricsTranslateAhead(NSString *trackID) {
+    if (!trackID.length) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!SGHidden(SGKeyLyricsTranslateAhead) || !SGAITranslatorReady()) return;
+        NSString *language = SGLyricsTranslationTarget();
+        static NSMutableSet<NSString *> *asked;
+        if (!asked) asked = [NSMutableSet set];
+        NSString *once = [NSString stringWithFormat:@"%@|%@", trackID, language];
+        if ([asked containsObject:once]) return;
+        [asked addObject:once];
+        SGLyricsFetch(trackID, ^(SGLyricsResult *result) {
+            // Copies, so the lines the lyrics page may be holding for this track are not changed from here.
+            NSMutableArray<SGKaraokeLine *> *lines = [NSMutableArray array];
+            for (SGKaraokeLine *line in result.karaokeLines) [lines addObject:[line copy]];
+            if (!lines.count) return;
+            SGLyricsSyncSavedTranslation(trackID, language, lines);
+            BOOL missing = NO;
+            NSMutableArray<NSString *> *texts = [NSMutableArray array];
+            for (SGKaraokeLine *line in lines) {
+                NSString *text = SGKaraokeLineText(line);
+                if (text.length) [texts addObject:text];
+                missing |= text.length && !line.translation.length;
+            }
+            if (!missing) return;
+            if (!SGHidden(SGKeyLyricsTranslateEverySong)) {
+                NSString *(^code)(NSString *) = ^NSString *(NSString *tag) {
+                    return [tag componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"-_"]].firstObject.lowercaseString;
+                };
+                NLLanguageRecognizer *recognizer = [NLLanguageRecognizer new];
+                [recognizer processString:[texts componentsJoinedByString:@"\n"]];
+                NLLanguage found = recognizer.dominantLanguage;
+                if (found && [code(found) isEqualToString:code(language)]) return;
+            }
+            SGTranslationSource *source = SGAITranslatorSource();
+            SGLog(@"translate ahead: %@ into %@", trackID, language);
+            SGLyricsTranslateWithAI(trackID, lines, language, ^(NSArray<NSString *> *translations, NSString *error) {
+                if (!translations) {
+                    SGLog(@"translate ahead: %@ not translated: %@", trackID, error);
+                    return;
+                }
+                [lines enumerateObjectsUsingBlock:^(SGKaraokeLine *line, NSUInteger i, BOOL *stop) {
+                    if (i < translations.count && translations[i].length && !line.translation.length) {
+                        line.translation = translations[i];
+                        line.translationMade = YES;
+                    }
+                }];
+                SGLyricsSaveTranslation(trackID, language, lines, source);
+            });
+        });
+    });
 }
