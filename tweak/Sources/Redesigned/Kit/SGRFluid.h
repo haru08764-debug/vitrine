@@ -27,6 +27,8 @@ NSInteger SGRFluidValue(SGRFluidSetting setting);   // held to its limits
 void SGRSetFluidValue(SGRFluidSetting setting, NSInteger value);
 void SGRResetFluidSettings(void);   // all five back to their standard values, one notification
 extern NSNotificationName const SGRFluidSettingsDidChangeNotification;
+// On unless switched off: Fluid is drawn by the warp shader (SGRWarp.h) instead of the turning copies. Read when the layer is made.
+#define SGRKeyFluidShader @"spotifyglass.redesign.fluid.shader"
 
 @interface SGRFluidLayer : CALayer
 // The cover, blurred off the main thread and crossfaded in. The same image again is a no-op.
