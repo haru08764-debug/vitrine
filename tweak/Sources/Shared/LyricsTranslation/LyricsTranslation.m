@@ -480,7 +480,7 @@ static id linesIn(NSString *text) {
 // endpoint takes one request a line, so the ahead translation waits between lines and does not start for ten
 // minutes after the endpoint said it was limiting.
 static NSDate *sg_limitedAt;
-static BOOL sg_aheadBusy;
+static NSUInteger sg_aheadBusy;   // songs being translated ahead or on start now
 NSArray<NSString *> *SGAITranslationsIn(NSString *provider, id root, NSInteger status, NSError *error, NSUInteger count, NSString **problem) {
     const SGAIProvider *p = providerFor(provider) ?: &kProviders[0];
     NSString *who = speaker(p);
@@ -766,6 +766,7 @@ void SGLyricsTranslateWithAI(NSString *trackID, NSArray<SGKaraokeLine *> *lines,
 #pragma mark - the rows
 
 NSNotificationName const SGLyricsTranslationsDidChangeNotification = @"spotifyglass.lyricsTranslationsDidChange";
+NSNotificationName const SGLyricsTranslationDidArriveNotification = @"spotifyglass.lyricsTranslationDidArrive";
 
 SGModRow *SGTranslateEverySongRow(void) {
     SGModRow *row = SGOptionRow(@"Translate any song", @"The lyrics' translate menu for songs that already read as your language",
@@ -1041,10 +1042,15 @@ SGModRow *SGTranslateAheadRow(void) {
                        SGKeyLyricsTranslateAhead);
 }
 
-void SGLyricsTranslateAhead(NSString *trackID) {
+SGModRow *SGTranslateAutoRow(void) {
+    return SGOptionRow(@"Translate songs automatically", @"A song in another language than yours is translated by the translator when it starts. Sends its lyrics to the provider without a tap",
+                       SGKeyLyricsTranslateAuto);
+}
+
+void SGLyricsTranslateAhead(NSString *trackID, BOOL playing) {
     if (!trackID.length) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!SGHidden(SGKeyLyricsTranslateAhead) || !SGAITranslatorReady() || sg_aheadBusy) return;
+        if (!SGHidden(playing ? SGKeyLyricsTranslateAuto : SGKeyLyricsTranslateAhead) || !SGAITranslatorReady()) return;
         if (chosen()->keyless && sg_limitedAt && -sg_limitedAt.timeIntervalSinceNow < 600) {
             SGLog(@"translate ahead: %@ was limiting free requests, not now", chosen()->name);
             return;
@@ -1079,10 +1085,10 @@ void SGLyricsTranslateAhead(NSString *trackID) {
                 if (found && [code(found) isEqualToString:code(language)]) return;
             }
             SGTranslationSource *source = SGAITranslatorSource();
-            SGLog(@"translate ahead: %@ into %@", trackID, language);
-            sg_aheadBusy = YES;
+            SGLog(@"translate %@: %@ into %@", playing ? @"on start" : @"ahead", trackID, language);
+            sg_aheadBusy++;
             SGLyricsTranslateWithAI(trackID, lines, language, ^(NSArray<NSString *> *translations, NSString *error) {
-                sg_aheadBusy = NO;
+                if (sg_aheadBusy) sg_aheadBusy--;
                 if (!translations) {
                     SGLog(@"translate ahead: %@ not translated: %@", trackID, error);
                     return;
@@ -1094,6 +1100,8 @@ void SGLyricsTranslateAhead(NSString *trackID) {
                     }
                 }];
                 SGLyricsSaveTranslation(trackID, language, lines, source);
+                // The page shows a song that is playing from its file, read again on this.
+                if (playing) [NSNotificationCenter.defaultCenter postNotificationName:SGLyricsTranslationDidArriveNotification object:trackID];
             });
         });
     });
