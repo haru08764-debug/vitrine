@@ -22,6 +22,7 @@
 #import <objc/runtime.h>
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Redesigned/Kit/SGRFluid.h"
 #import "Redesigned/Lyrics/LyricsLook.h"
 #import "Redesigned/Lyrics/SGRKaraokeView.h"
 #import "Shared/AnimatedArtwork/AnimatedArtwork.h"
@@ -511,7 +512,9 @@ static UIImage *blurredCopy(UIImage *image) {
     UIView *dim = _blurDim;
     void (^show)(BOOL) = ^(BOOL shown) {
         void (^change)(void) = ^{
-            backdrop.alpha = shown ? 1 : 0;
+            // With the flowing warp on (Player page, Fluid), the field behind is the Spicy Lyrics style warp, so it shows
+            // under the dim in place of the still blurred cover; with it off the still blur is laid over, as before.
+            backdrop.alpha = shown && !SGEnabled(SGRKeyFluidShader) ? 1 : 0;
             dim.alpha = shown ? 1 : 0;
         };
         if (self.view.window) SGRAnimate(SGRMotionFade, change, nil);
