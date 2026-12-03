@@ -1,6 +1,7 @@
 #import <CoreImage/CoreImage.h>
 #import "Core/SGCore.h"
 #import "SGRFluid.h"
+#import "SGRWarp.h"
 #import "SGRTokens.h"
 
 // Each copy: its side as a share of the visible rect's longer side, its center as shares of that rect, and
@@ -104,6 +105,7 @@ static UIImage *blurred(UIImage *image, BOOL contrast, CGFloat radius, CGFloat s
 @implementation SGRFluidLayer {
     CALayer *_copies[kCopies];
     CAGradientLayer *_shade;
+    SGRWarpRenderer *_shader;   // Spicy Lyrics' look (SGRWarp.h); the copies show until it has drawn once
     UIImage *_source;
     NSUInteger _generation;
     BOOL _moving;
@@ -121,9 +123,22 @@ static UIImage *blurred(UIImage *image, BOOL contrast, CGFloat radius, CGFloat s
         _copies[i].contentsGravity = kCAGravityResizeAspectFill;
         [self addSublayer:_copies[i]];
     }
-    [self applyWarp];
     _shade = [CAGradientLayer layer];
     _shade.colors = @[(id)[UIColor colorWithWhite:0 alpha:0].CGColor, (id)[UIColor colorWithWhite:0 alpha:kShadeAlpha].CGColor];
+    _shader = SGEnabled(SGRKeyFluidShader) ? [SGRWarpRenderer make] : nil;
+    if (_shader) {
+        [self addSublayer:_shader.layer];
+        __weak SGRFluidLayer *weakSelf = self;
+        _shader.onReady = ^{
+            SGRFluidLayer *layer = weakSelf;
+            if (!layer) return;
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            for (int i = 0; i < kCopies; i++) layer->_copies[i].hidden = YES;
+            [CATransaction commit];
+        };
+    }
+    [self applyWarp];
     [self addSublayer:_shade];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(contrastChanged)
         name:UIAccessibilityDarkerSystemColorsStatusDidChangeNotification object:nil];
@@ -155,6 +170,7 @@ static UIImage *blurred(UIImage *image, BOOL contrast, CGFloat radius, CGFloat s
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     for (int i = 1; i < kCopies; i++) _copies[i].opacity = kOverOpacity * (float)_warp;
+    _shader.intensity = _warp;
     [CATransaction commit];
 }
 
@@ -162,6 +178,7 @@ static UIImage *blurred(UIImage *image, BOOL contrast, CGFloat radius, CGFloat s
     // Restarted at the new speed from the angle each copy is at, and laid out again for the new warp.
     BOOL moving = _moving;
     if (moving) [self stop];
+    _shader.rate = SGRFluidValue(SGRFluidSpeed) / 100.0;
     [self applyWarp];
     _laidOutFor = CGRectNull;
     [self setNeedsLayout];
@@ -187,6 +204,8 @@ static UIImage *blurred(UIImage *image, BOOL contrast, CGFloat radius, CGFloat s
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _shade.frame = bounds;
+    [_shader layoutForBounds:bounds];
+    _shader.visibleRect = visible;
     _shade.locations = @[@(MIN(1, (CGRectGetMinY(visible) + visible.size.height * kShadeFrom) / total)),
                          @(MIN(1, CGRectGetMaxY(visible) / total))];
     if (!CGRectEqualToRect(visible, _laidOutFor) && visible.size.width >= 1) {
@@ -226,6 +245,7 @@ static UIImage *blurred(UIImage *image, BOOL contrast, CGFloat radius, CGFloat s
 - (void)show:(UIImage *)blur animated:(BOOL)animated {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    [_shader setImage:blur animated:animated];
     for (int i = 0; i < kCopies; i++) {
         if (animated) {
             CATransition *fade = [CATransition animation];
@@ -243,6 +263,8 @@ static UIImage *blurred(UIImage *image, BOOL contrast, CGFloat radius, CGFloat s
 - (void)setMoving:(BOOL)moving {
     if (moving == _moving) return;
     _moving = moving;
+    _shader.rate = SGRFluidValue(SGRFluidSpeed) / 100.0;
+    _shader.moving = moving;
     if (moving) [self start];
     else [self stop];
 }
