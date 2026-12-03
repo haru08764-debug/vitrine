@@ -12,6 +12,8 @@
 #import "Redesigned/Kit/SGRKit.h"
 #import "Player.h"
 
+NSNotificationName const SGRPlayerCoverAccentDidChangeNotification = @"spotifyglass.redesign.player.coverAccentDidChange";
+
 static NSInteger sg_cover = -1;   // 0xRRGGBB while a cover gives one, else -1
 static __weak UIView *sg_stack;   // the bottom stack last painted
 static char kOriginalKey, kTintedKey, kTintedCoverKey, kAccentImageKey, kOriginalFillKey, kOriginalStrokeKey;
@@ -19,7 +21,7 @@ static char kOriginalKey, kTintedKey, kTintedCoverKey, kAccentImageKey, kOrigina
 BOOL SGRPlayerFollowsCover(void) {
     static BOOL on;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ on = SGHidden(SGRKeyPlayerFollowsCover); });
+    dispatch_once(&once, ^{ on = SGEnabled(SGRKeyPlayerFollowsCover); });
     return on;
 }
 
@@ -208,6 +210,10 @@ void SGRPlayerPaintCover(UIView *stack) {
     [CATransaction commit];
 }
 
+UIColor *SGRPlayerCoverAccentColor(void) {
+    return SGRPlayerFollowsCover() && sg_cover >= 0 ? coverColor() : nil;
+}
+
 void SGRPlayerSetCoverAccent(UIColor *cover) {
     NSInteger rgb = -1;
     CGFloat h, s, v, a;
@@ -222,6 +228,7 @@ void SGRPlayerSetCoverAccent(UIColor *cover) {
     sg_cover = rgb;
     SGLog(@"redesign player: follow the cover %@", rgb < 0 ? @"gives the accent back (a gray cover)" : [NSString stringWithFormat:@"paints #%06lX", (long)rgb]);
     SGRPlayerPaintCover(sg_stack);
+    [NSNotificationCenter.defaultCenter postNotificationName:SGRPlayerCoverAccentDidChangeNotification object:nil];
 }
 
 // A button in the player's stack laid out: Spotify hands it a new state's icon or animation this way.
