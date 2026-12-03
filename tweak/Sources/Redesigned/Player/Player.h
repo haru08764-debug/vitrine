@@ -115,11 +115,14 @@ BOOL SGRPlayerVolumeOn(void);
 BOOL SGRPlayerPlaceVolume(UIView *stack, UIView *controls, UIView *row, CGFloat margin);
 
 // Follow the cover (PlayerCoverAccent.x): the player's lit controls painted in the cover's color instead of the accent.
-// Off until switched on, read at launch. The cover's color (a gray one gives the accent back), and a paint of Spotify's
-// bottom stack, which the footer's layout asks for.
+// On until switched off, read at launch. The cover's color (a gray one gives the accent back), and a paint of Spotify's
+// bottom stack, which the footer's layout asks for. The color as one a screen of the mod's can wear (nil while none is
+// followed), and the notification posted on the main queue when it changes: the landscape screen paints with it.
 #define SGRKeyPlayerFollowsCover @"spotifyglass.redesign.player.followsCover"
 BOOL SGRPlayerFollowsCover(void);
 void SGRPlayerSetCoverAccent(UIColor *cover);
+UIColor *SGRPlayerCoverAccentColor(void);
+extern NSNotificationName const SGRPlayerCoverAccentDidChangeNotification;
 void SGRPlayerPaintCover(UIView *stack);
 
 // The lyrics turn sideways with the phone onto a landscape screen of their own (PlayerLandscape.x). On
