@@ -18,9 +18,11 @@
 // answers landscape for this screen's own window and portrait for every other, and the scene is asked to
 // turn while the window is up. Spotify's own windows never turn.
 #import <AVFoundation/AVFoundation.h>
+#import <CoreImage/CoreImage.h>
 #import <objc/runtime.h>
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Redesigned/Lyrics/LyricsLook.h"
 #import "Redesigned/Lyrics/SGRKaraokeView.h"
 #import "Shared/AnimatedArtwork/AnimatedArtwork.h"
 #import "Shared/Lyrics/Lyrics.h"
@@ -48,16 +50,22 @@ static BOOL sg_shut;
 
 #pragma mark - the screen
 
-@interface SGRLandscapeLyricsController : UIViewController <SGPlayerStateObserver>
+@interface SGRLandscapeLyricsController : UIViewController <SGPlayerStateObserver, UIGestureRecognizerDelegate>
 @end
 
 @implementation SGRLandscapeLyricsController {
     SGRArtworkField *_field;
+    UIImageView *_blurBackdrop;   // the cover blurred across the whole screen, when the Lyrics page asks for it
+    UIView *_blurDim;             // and the dim that keeps the lines readable over it
+    NSUInteger _blurSerial;       // a blur that lands after a newer ask is dropped
+    NSString *_shownTrack;        // the title and artist on show, so a change of track is told from a repeat
     UIImageView *_cover;
     UIView *_shade;             // the dim over the cover, dissolving with it into the lines' side
     CAGradientLayer *_coverFade, *_bottomShade;
     SGMarqueeLabel *_title, *_artist;
     UIView *_progressTrack, *_progressFill;
+    UIView *_seekZone;          // a finger's width around the bar: a tap or a drag on it seeks
+    BOOL _scrubbing;            // the bar follows the finger, not the position
     UILabel *_elapsed, *_length;
     NSTimer *_clock;            // the progress bar's own, polling the position
     UIStackView *_controls;
@@ -132,6 +140,20 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
     if (art) [_field setArtwork:art identity:identity animated:NO];
     [self.view addSubview:_field];
 
+    // The blurred cover over the field, under everything else: the cover's own trailing edge dissolves into it.
+    _blurBackdrop = [[UIImageView alloc] initWithFrame:self.view.bounds];
+    _blurBackdrop.contentMode = UIViewContentModeScaleAspectFill;
+    _blurBackdrop.clipsToBounds = YES;
+    _blurBackdrop.alpha = 0;
+    _blurBackdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_blurBackdrop];
+    _blurDim = [[UIView alloc] initWithFrame:self.view.bounds];
+    _blurDim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.4];
+    _blurDim.alpha = 0;
+    _blurDim.userInteractionEnabled = NO;
+    _blurDim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_blurDim];
+
     _cover = [UIImageView new];
     _cover.contentMode = UIViewContentModeScaleAspectFill;
     _cover.clipsToBounds = YES;
@@ -187,6 +209,11 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
     _progressFill.layer.cornerRadius = kProgressHeight / 2;
     [_progressTrack addSubview:_progressFill];
     [self.view addSubview:_progressTrack];
+    _seekZone = [UIView new];
+    _seekZone.accessibilityLabel = @"Seek";
+    [_seekZone addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(scrub:)]];
+    [_seekZone addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(scrub:)]];
+    [self.view addSubview:_seekZone];
     UIFont *clockFont = [UIFont monospacedDigitSystemFontOfSize:kClockSize weight:UIFontWeightMedium];
     _elapsed = [UILabel new];
     _elapsed.font = clockFont;
@@ -220,6 +247,7 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
     _lyrics.browsingBegan = ^{ [weakSelf rest]; };
 
     _hide = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(rest)];
+    _hide.delegate = self;   // a touch on the seek bar is the bar's, not a tap that puts the controls away
     [self.view addGestureRecognizer:_hide];
     _shield = [[UIView alloc] initWithFrame:self.view.bounds];
     _shield.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -239,6 +267,13 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
                                                name:UIApplicationWillResignActiveNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateMotionPlayback)
                                                name:UIApplicationDidBecomeActiveNotification object:nil];
+    // The cover's color paints the progress and the controls, and the Lyrics page's switches apply at once.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applyAccent)
+                                               name:SGRPlayerCoverAccentDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshBlur)
+                                               name:SGRLyricsLookDidChangeNotification object:nil];
+    [self applyAccent];
+    [self refreshBlur];
 }
 
 - (void)dealloc {
@@ -258,7 +293,7 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
     _cover.layer.cornerRadius = bare ? SGRRadiusArtwork : 0;
     _cover.layer.mask = bare ? nil : _coverFade;
     _shade.hidden = _bottomShade.hidden = bare;
-    _progressTrack.hidden = _elapsed.hidden = _length.hidden = bare;
+    _progressTrack.hidden = _seekZone.hidden = _elapsed.hidden = _length.hidden = bare;
     if (!bare) {
         // The cover fills the screen's height on the left and dissolves to the right; the lines stand on
         // the rest, and the title, artist and progress sit in the bottom leading corner over the art.
@@ -272,6 +307,7 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
         CGFloat timesTop = CGRectGetMaxY(safe) - kClockHeight - kCoverGap;
         CGFloat barTop = timesTop - kProgressGap - kProgressHeight;
         _progressTrack.frame = CGRectMake(left, barTop, infoWidth, kProgressHeight);
+        _seekZone.frame = CGRectInset(_progressTrack.frame, -8, -14);
         _elapsed.frame = CGRectMake(left, timesTop, infoWidth / 2, kClockHeight);
         _length.frame = CGRectMake(left + infoWidth / 2, timesTop, infoWidth / 2, kClockHeight);
         _artist.frame = CGRectMake(left, barTop - kCoverGap - artistHeight, infoWidth, artistHeight);
@@ -304,12 +340,46 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
 // The bar's fill and the two clocks, from the last state the player reported. The position runs on by
 // itself between reports (Headers/SPTPlayer.h), so a slow poll keeps up.
 - (void)updateProgress {
+    if (_scrubbing) return;
     SPTPlayerState *state = SGPlayerState();
     CGFloat duration = state.duration;
     CGFloat share = duration > 0 ? MIN(MAX(state.position / duration, 0), 1) : 0;
     _progressFill.frame = CGRectMake(0, 0, _progressTrack.bounds.size.width * share, kProgressHeight);
     _elapsed.text = clockTime(state.position);
     _length.text = clockTime(duration);
+}
+
+// A tap or a drag on the bar: the fill and the elapsed clock follow the finger, and the song seeks where it lets go.
+// The bar holds the finger's place a moment after, until the player has reported the new position.
+- (void)scrub:(UIGestureRecognizer *)gesture {
+    CGFloat width = _progressTrack.bounds.size.width;
+    double duration = SGPlayerState().duration;
+    UIGestureRecognizerState phase = gesture.state;
+    if (phase == UIGestureRecognizerStateCancelled || phase == UIGestureRecognizerStateFailed) {
+        _scrubbing = NO;
+        [self updateProgress];
+        return;
+    }
+    if (width <= 0 || duration <= 0) return;
+    if (phase != UIGestureRecognizerStateBegan && phase != UIGestureRecognizerStateChanged && phase != UIGestureRecognizerStateEnded) return;
+    CGFloat share = MIN(MAX([gesture locationInView:_progressTrack].x / width, 0), 1);
+    _scrubbing = YES;
+    _progressFill.frame = CGRectMake(0, 0, width * share, kProgressHeight);
+    _elapsed.text = clockTime(share * duration);
+    [self restartRest];
+    if (phase != UIGestureRecognizerStateEnded) return;
+    SGKaraokeSeek((NSInteger)llround(share * duration * 1000));
+    __weak SGRLandscapeLyricsController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        SGRLandscapeLyricsController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf->_scrubbing = NO;
+        [strongSelf updateProgress];
+    });
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch {
+    return ![touch.view isDescendantOfView:_seekZone];
 }
 
 // The moving cover fills the cover, whatever its shape; the video's gravity crops it. A layer's frame
@@ -392,6 +462,99 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
     [UIView transitionWithView:cover duration:SGRCrossfade options:UIViewAnimationOptionTransitionCrossDissolve
                     animations:^{ cover.image = art; } completion:nil];
     [_field setArtwork:art identity:identity animated:YES];
+    [self refreshBlur];
+}
+
+// The cover's color on the progress bar's fill and the glyphs of the controls, white while none is followed
+// (Follow the cover, Player settings). It changes with the cover, on the field's clock.
+- (void)applyAccent {
+    UIColor *accent = SGRPlayerCoverAccentColor() ?: UIColor.whiteColor;
+    NSMutableArray<UIView *> *glyphs = [NSMutableArray arrayWithArray:_controls.arrangedSubviews];
+    if (_close) [glyphs addObject:_close];
+    UIView *fill = _progressFill;
+    [UIView animateWithDuration:self.view.window ? SGRCrossfade : 0 animations:^{
+        fill.backgroundColor = accent;
+        for (UIView *glyph in glyphs) glyph.tintColor = accent;
+    }];
+}
+
+// A copy of the cover small and blurred, made off the main thread: a few dozen pixels blurred and stretched across
+// the screen look like a heavy blur at the price of none.
+static UIImage *blurredCopy(UIImage *image) {
+    if (!image.CGImage || image.size.width < 1 || image.size.height < 1) return nil;
+    CGFloat width = 96, height = MAX(1, round(width * image.size.height / image.size.width));
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.scale = 1;
+    UIImage *small = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(width, height) format:format]
+        imageWithActions:^(UIGraphicsImageRendererContext *context) {
+            [image drawInRect:CGRectMake(0, 0, width, height)];
+        }];
+    CIImage *input = [CIImage imageWithCGImage:small.CGImage];
+    CIFilter *filter = [CIFilter filterWithName:@"CIGaussianBlur"];
+    [filter setValue:[input imageByClampingToExtent] forKey:kCIInputImageKey];
+    [filter setValue:@6 forKey:kCIInputRadiusKey];
+    CIImage *output = [filter.outputImage imageByCroppingToRect:input.extent];
+    CIContext *context = [CIContext contextWithOptions:nil];
+    CGImageRef cg = [context createCGImage:output fromRect:input.extent];
+    if (!cg) return small;
+    UIImage *blurred = [UIImage imageWithCGImage:cg];
+    CGImageRelease(cg);
+    return blurred;
+}
+
+// The blurred background, as the Lyrics page's switch has it: on lays the cover blurred over the whole screen under
+// the dimmed art and the lines; off puts the field's own back. Called when the switch changes and with every cover.
+- (void)refreshBlur {
+    BOOL on = SGHidden(SGRKeyLandscapeBlur);
+    NSUInteger serial = ++_blurSerial;
+    UIImageView *backdrop = _blurBackdrop;
+    UIView *dim = _blurDim;
+    void (^show)(BOOL) = ^(BOOL shown) {
+        void (^change)(void) = ^{
+            backdrop.alpha = shown ? 1 : 0;
+            dim.alpha = shown ? 1 : 0;
+        };
+        if (self.view.window) SGRAnimate(SGRMotionFade, change, nil);
+        else change();
+    };
+    if (!on) {
+        show(NO);
+        return;
+    }
+    NSString *identity = nil;
+    UIImage *art = SGRNowPlayingArtwork(NULL, &identity);
+    if (!art) return;
+    __weak SGRLandscapeLyricsController *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        UIImage *blurred = blurredCopy(art);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SGRLandscapeLyricsController *strongSelf = weakSelf;
+            if (!strongSelf || !blurred || serial != strongSelf->_blurSerial) return;
+            [UIView transitionWithView:backdrop duration:backdrop.alpha > 0 ? SGRCrossfade : 0
+                               options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction
+                            animations:^{ backdrop.image = blurred; } completion:nil];
+            show(YES);
+        });
+    });
+}
+
+// A new track: the title and artist dissolve into the new ones, and the lines come in from clear as the new
+// song's own arrive, with the cover and the colors changing on the field's clock (artworkChanged).
+- (void)setTitle:(NSString *)title artist:(NSString *)artist changed:(BOOL)changed {
+    SGMarqueeLabel *titleLabel = _title, *artistLabel = _artist;
+    if (!changed || !self.view.window || SGRReduceMotion()) {
+        titleLabel.text = title;
+        artistLabel.text = artist;
+        return;
+    }
+    UIViewAnimationOptions options = UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowAnimatedContent;
+    [UIView transitionWithView:titleLabel duration:SGRCrossfade options:options animations:^{ titleLabel.text = title; } completion:nil];
+    [UIView transitionWithView:artistLabel duration:SGRCrossfade options:options animations:^{ artistLabel.text = artist; } completion:nil];
+    if (!_bare) {
+        UIView *stage = _stage;
+        stage.alpha = 0;
+        SGRAnimate(SGRMotionFade, ^{ stage.alpha = 1; }, nil);
+    }
 }
 
 // Lines in: the lines' layout at once. None (the player's own verdict, after its grace): the cover's.
@@ -428,8 +591,10 @@ static UIButton *controlButton(NSString *symbol, CGFloat size, NSString *label, 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
     if (!state) return;
     [self updateBare:NO];
-    _title.text = state.track.trackTitle;
-    _artist.text = state.track.artistName;
+    NSString *shownKey = [NSString stringWithFormat:@"%@\n%@", state.track.trackTitle ?: @"", state.track.artistName ?: @""];
+    BOOL trackChanged = _shownTrack && ![shownKey isEqualToString:_shownTrack];
+    _shownTrack = shownKey;
+    [self setTitle:state.track.trackTitle artist:state.track.artistName changed:trackChanged];
     [_play setImage:[UIImage systemImageNamed:state.isPaused ? @"play.fill" : @"pause.fill" withConfiguration:
         [UIImageSymbolConfiguration configurationWithPointSize:30 weight:UIImageSymbolWeightBold]] forState:UIControlStateNormal];
     _play.accessibilityLabel = state.isPaused ? @"Play" : @"Pause";
