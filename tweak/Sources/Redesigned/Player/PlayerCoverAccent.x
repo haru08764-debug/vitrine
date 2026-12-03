@@ -202,6 +202,7 @@ void SGRPlayerPaintCover(UIView *stack) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     SGForEachView(stack, ^(UIView *view) {
+        if ([view isKindOfClass:SGRGlyphButton.class] || [view.superview isKindOfClass:SGRGlyphButton.class]) return;   // a glyph button (the lyrics one) is not the cover's to paint
         if ([view.accessibilityIdentifier isEqualToString:SGRPlainCheckIdentifier]) view.tintColor = sg_cover < 0 ? SGRAccent() : coverColor();
         else if ([view isKindOfClass:UIImageView.class]) paintImageView((UIImageView *)view);
         else if (lottie && [view isKindOfClass:lottie]) paintLayers(view.layer);
