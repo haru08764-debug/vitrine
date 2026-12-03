@@ -476,6 +476,11 @@ static id linesIn(NSString *text) {
     return [parsed isKindOfClass:NSArray.class] ? parsed : nil;
 }
 
+// When a provider last answered 429, and whether the song translated ahead is being asked now: the keyless Google
+// endpoint takes one request a line, so the ahead translation waits between lines and does not start for ten
+// minutes after the endpoint said it was limiting.
+static NSDate *sg_limitedAt;
+static BOOL sg_aheadBusy;
 NSArray<NSString *> *SGAITranslationsIn(NSString *provider, id root, NSInteger status, NSError *error, NSUInteger count, NSString **problem) {
     const SGAIProvider *p = providerFor(provider) ?: &kProviders[0];
     NSString *who = speaker(p);
@@ -498,6 +503,7 @@ NSArray<NSString *> *SGAITranslationsIn(NSString *provider, id root, NSInteger s
         *problem = says.length ? [NSString stringWithFormat:@"%@ did not take the request: %@", who, says]
                                : [NSString stringWithFormat:@"%@ did not take the request (%ld).", who, (long)status];
     } else if (status == 429) {
+        sg_limitedAt = [NSDate date];
         *problem = p->keyless ? [NSString stringWithFormat:@"%@ is limiting free requests for now. Try again in a minute.", who]
                               : [NSString stringWithFormat:@"%@'s limit for this key is reached for now.", who];
     } else if (status >= 500) {
@@ -668,7 +674,14 @@ static void askInBatches(const SGAIProvider *p, NSString *modelID, NSString *key
         }
         for (NSUInteger i = 0; i < indices.count; i++) out[indices[i].unsignedIntegerValue] = translations[i];
         dispatch_async(dispatch_get_main_queue(), ^{ rememberLines(p, languageTag, chunk, translations); });
-        askInBatches(p, modelID, key, texts, wanted, languageTag, at, out, done);
+        if (p->keyless && sg_aheadBusy) {
+            // 0.4 s between lines, for the song coming up: a song of 60 lines takes about half a minute.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                askInBatches(p, modelID, key, texts, wanted, languageTag, at, out, done);
+            });
+        } else {
+            askInBatches(p, modelID, key, texts, wanted, languageTag, at, out, done);
+        }
     });
 }
 
@@ -1031,7 +1044,11 @@ SGModRow *SGTranslateAheadRow(void) {
 void SGLyricsTranslateAhead(NSString *trackID) {
     if (!trackID.length) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!SGHidden(SGKeyLyricsTranslateAhead) || !SGAITranslatorReady()) return;
+        if (!SGHidden(SGKeyLyricsTranslateAhead) || !SGAITranslatorReady() || sg_aheadBusy) return;
+        if (chosen()->keyless && sg_limitedAt && -sg_limitedAt.timeIntervalSinceNow < 600) {
+            SGLog(@"translate ahead: %@ was limiting free requests, not now", chosen()->name);
+            return;
+        }
         NSString *language = SGLyricsTranslationTarget();
         static NSMutableSet<NSString *> *asked;
         if (!asked) asked = [NSMutableSet set];
@@ -1063,7 +1080,9 @@ void SGLyricsTranslateAhead(NSString *trackID) {
             }
             SGTranslationSource *source = SGAITranslatorSource();
             SGLog(@"translate ahead: %@ into %@", trackID, language);
+            sg_aheadBusy = YES;
             SGLyricsTranslateWithAI(trackID, lines, language, ^(NSArray<NSString *> *translations, NSString *error) {
+                sg_aheadBusy = NO;
                 if (!translations) {
                     SGLog(@"translate ahead: %@ not translated: %@", trackID, error);
                     return;
