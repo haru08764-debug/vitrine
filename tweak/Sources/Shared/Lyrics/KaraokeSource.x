@@ -484,12 +484,13 @@ static void prefetch(SPTPlayerTrack *track, NSString *trackID, SPTPlayerState *s
     if (local) dispatch_async(dispatch_get_main_queue(), ^{ SGKaraokeRequestLyrics(trackID); });
     if (!sg_ownSources) return;
     if (!local) SGLyricsPrefetch(trackID);
+    SGLyricsTranslateAhead(trackID, YES);
     SPTPlayerTrack *next = upNextIn(state);
     NSString *nextID = idOf(next);
     if (!nextID || [nextID isEqualToString:trackID]) return;
     remember(next, nextID);
     SGLyricsPrefetch(nextID);
-    SGLyricsTranslateAhead(nextID);
+    SGLyricsTranslateAhead(nextID, NO);
 }
 
 // A state the player reported or was asked for: a new track is remembered and its walk begun. From the
