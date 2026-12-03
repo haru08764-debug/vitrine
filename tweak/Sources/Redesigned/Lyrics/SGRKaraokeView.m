@@ -1378,6 +1378,7 @@ typedef struct {
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(restyle) name:SGRLyricsTextDidChangeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(restyle) name:SGLyricsRomanisedDidChangeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(translationsChanged) name:SGLyricsTranslationsDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(translationArrived:) name:SGLyricsTranslationDidArriveNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sourceChosen:) name:SGLyricsSourceChosenNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(lookChanged) name:SGRLyricsLookDidChangeNotification object:nil];
     // A locked phone leaves the card in its window, so the link has to be put down by the app going
@@ -2096,6 +2097,15 @@ static BOOL anyUntranslated(NSArray<SGKaraokeLine *> *lines) {
     if (!_lines) return;
     [self timeLines];
     [self restyle];
+}
+
+// A song translated as it started: the page, if it is on that song, reads the saved file again and shows it.
+- (void)translationArrived:(NSNotification *)note {
+    if (_sample || !_lines || ![note.object isEqual:_track]) return;
+    [self timeLines];
+    if (!_hasTranslation) return;
+    if (SGFlag(SGRKeyLyricsTranslation, NO)) [self restyle];
+    else SGRSetLyricsTextShown(SGRLyricsTextTranslation, YES);
 }
 
 // Each line still without a translation takes the one given for it, and translations are switched on so
