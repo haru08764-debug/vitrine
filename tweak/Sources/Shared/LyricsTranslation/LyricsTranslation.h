@@ -14,6 +14,15 @@ extern NSNotificationName const SGLyricsTranslationsDidChangeNotification;
 #define SGKeyLyricsTranslateEverySong @"spotifyglass.lyrics.translateEverySong"
 SGModRow *SGTranslateEverySongRow(void);
 
+// On: while a song plays, the next one is fetched and translated by the AI translator in the background and kept
+// (SavedTranslations.m), so it is translated when it starts. Off by default: it sends the next song's lyrics to the
+// provider without a tap, and the provider may charge for it. Only when the AI translator is ready; never Apple's.
+#define SGKeyLyricsTranslateAhead @"spotifyglass.lyrics.translateAhead"
+SGModRow *SGTranslateAheadRow(void);
+// Called with the track after the one playing, from any thread. A track already translated, one in the language
+// translations are asked in (unless Translate any song is on), or one asked this launch is left alone.
+void SGLyricsTranslateAhead(NSString *trackID);
+
 // Off: the translate menu leaves out Apple's Translate, or Apple Intelligence. Both on until switched off.
 #define SGKeyLyricsTranslateOnDevice @"spotifyglass.lyrics.translateOnDevice"
 #define SGKeyLyricsAppleIntelligence @"spotifyglass.lyrics.appleIntelligence"
