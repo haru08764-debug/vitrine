@@ -16,6 +16,24 @@ typedef struct {
 // Posted on the main queue when the look changes; the object is whoever changed it, nil for none named.
 extern NSNotificationName const SGRLyricsLookDidChangeNotification;
 
+// The face the lines are set in, by name from SGRLyricsFontNames (System, Rounded, Serif, Mono, then the families
+// this iPhone carries); unset is System. Large lyrics sets the lines a quarter bigger, off until switched on. The
+// landscape screen's blurred background lays the cover blurred across the whole of it, off until switched on. Each
+// applies at once.
+#define SGRKeyLyricsFont @"spotifyglass.redesign.lyricsFont"
+#define SGRKeyLyricsLarge @"spotifyglass.redesign.lyricsLarge"
+#define SGRKeyLandscapeBlur @"spotifyglass.redesign.lyrics.landscapeBlur"
+NSArray<NSString *> *SGRLyricsFontNames(void);
+NSString *SGRLyricsFontChosen(void);
+void SGRSetLyricsFont(NSString *name);
+// The lyrics' font at a size and weight, in the face chosen; the system's where a family is not on this iPhone.
+UIFont *SGRLyricsFont(CGFloat size, UIFontWeight weight);
+// 1.25 while Large lyrics is on, else 1: applied to the size and the room between lines where they are laid out.
+CGFloat SGRLyricsLargeScale(void);
+// The rows of the Lyrics page for the three, in order: the font, Large lyrics, the landscape's blurred background.
+@class SGModRow;
+NSArray<SGModRow *> *SGRLyricsStyleRows(void);
+
 SGRLyricsLook SGRLyricsLookNow(void);
 void SGRSetLyricsLook(SGRLyricsLook look, id changer);
 
