@@ -21,7 +21,7 @@ static char kOriginalKey, kTintedKey, kTintedCoverKey, kAccentImageKey, kOrigina
 BOOL SGRPlayerFollowsCover(void) {
     static BOOL on;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ on = SGEnabled(SGRKeyPlayerFollowsCover); });
+    dispatch_once(&once, ^{ on = SGHidden(SGRKeyPlayerFollowsCover); });
     return on;
 }
 
