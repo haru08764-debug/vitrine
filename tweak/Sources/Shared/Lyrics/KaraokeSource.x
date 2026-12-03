@@ -11,6 +11,7 @@
 #import "Shared/LockScreenLyrics/LockScreenLyrics.h"
 #import "Shared/AnimatedArtwork/AnimatedArtwork.h"
 #import "Shared/LyricsSources/LyricsSources.h"
+#import "Shared/LyricsTranslation/LyricsTranslation.h"
 #import "Shared/Sing/Sing.h"
 #import "Shared/Player/PlayerState.h"
 #import "Headers/SPTPlayer.h"
@@ -488,6 +489,7 @@ static void prefetch(SPTPlayerTrack *track, NSString *trackID, SPTPlayerState *s
     if (!nextID || [nextID isEqualToString:trackID]) return;
     remember(next, nextID);
     SGLyricsPrefetch(nextID);
+    SGLyricsTranslateAhead(nextID);
 }
 
 // A state the player reported or was asked for: a new track is remembered and its walk begun. From the
