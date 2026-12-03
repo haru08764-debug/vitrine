@@ -9,6 +9,9 @@
 // Posted on the main thread when the saved translations are deleted or Translate any song changes: the lyrics
 // page syncs its song again and redraws.
 extern NSNotificationName const SGLyricsTranslationsDidChangeNotification;
+// Posted on the main thread when a song was translated as it started (Translate songs automatically); the object is
+// the track's id. The lyrics page, if it is on that song, syncs it and shows the translation.
+extern NSNotificationName const SGLyricsTranslationDidArriveNotification;
 
 // On: the translate menu is offered for every song, not only those found in another language.
 #define SGKeyLyricsTranslateEverySong @"spotifyglass.lyrics.translateEverySong"
@@ -19,9 +22,14 @@ SGModRow *SGTranslateEverySongRow(void);
 // provider without a tap, and the provider may charge for it. Only when the AI translator is ready; never Apple's.
 #define SGKeyLyricsTranslateAhead @"spotifyglass.lyrics.translateAhead"
 SGModRow *SGTranslateAheadRow(void);
-// Called with the track after the one playing, from any thread. A track already translated, one in the language
-// translations are asked in (unless Translate any song is on), or one asked this launch is left alone.
-void SGLyricsTranslateAhead(NSString *trackID);
+// On: a song that starts playing and is in another language than the one translations are asked in is translated
+// by the AI translator at once, without the tap; the lyrics page shows it when it arrives.
+#define SGKeyLyricsTranslateAuto @"spotifyglass.lyrics.translateAuto"
+SGModRow *SGTranslateAutoRow(void);
+// Called with the track after the one playing (playing NO) or the one that just started (YES), from any thread.
+// A track already translated, one in the language translations are asked in (unless Translate any song is on), or
+// one asked this launch is left alone. Each answers to its own switch above.
+void SGLyricsTranslateAhead(NSString *trackID, BOOL playing);
 
 // Off: the translate menu leaves out Apple's Translate, or Apple Intelligence. Both on until switched off.
 #define SGKeyLyricsTranslateOnDevice @"spotifyglass.lyrics.translateOnDevice"
