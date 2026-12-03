@@ -68,6 +68,25 @@ void SGShareDiagnostics(void) {
         [text appendFormat:@"%@: %lu%@\n", label, (unsigned long)SGAdBlockCount(label),
             checked == NSNotFound ? @"" : [NSString stringWithFormat:@" of %lu", (unsigned long)checked]];
     }
+    // Where Spotify keeps its own equalizer is not known: list what looks like it, so one report can say.
+    [text appendString:@"\n== probe: Spotify equalizer storage (defaults keys and files that mention eq)\n"];
+    NSRegularExpression *eqName = [NSRegularExpression regularExpressionWithPattern:@"equaliz|(^|[^a-z])eq([^a-z]|$)" options:NSRegularExpressionCaseInsensitive error:nil];
+    NSDictionary *all = storedDefaults();
+    [text appendFormat:@"defaults keys: %lu\n", (unsigned long)all.count];
+    for (NSString *key in [all.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        if ([key hasPrefix:@"spotifyglass."] || ![eqName firstMatchInString:key options:0 range:NSMakeRange(0, key.length)]) continue;
+        NSString *value = [[all[key] description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+        [text appendFormat:@"%@ = %@\n", key, value.length > 300 ? [value substringToIndex:300] : value];
+    }
+    NSString *library = NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES).firstObject;
+    NSUInteger shown = 0;
+    for (NSString *path in [NSFileManager.defaultManager enumeratorAtPath:library]) {
+        if (path.pathComponents.count > 8 || shown >= 80) continue;
+        if (![eqName firstMatchInString:path.lastPathComponent options:0 range:NSMakeRange(0, path.lastPathComponent.length)]) continue;
+        NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:[library stringByAppendingPathComponent:path] error:nil];
+        [text appendFormat:@"file Library/%@ (%llu bytes)\n", path, attrs.fileSize];
+        shown++;
+    }
     // This launch's lines, from the system log: release builds keep none of their own.
     [text appendString:@"\n== log, this launch\n"];
     NSError *error;
