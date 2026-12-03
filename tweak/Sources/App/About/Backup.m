@@ -21,6 +21,11 @@ static BOOL isSetting(NSString *key) {
     return YES;
 }
 
+// Spotify's own equalizer lives in its defaults under "<account id>.com.spotify.feature.equalizer.<name>" (on, values).
+// It travels as "spotifyglass.native.eq.<name>" so the account id, which differs per login, is not in the file.
+static NSString *const kNativeEqPrefix = @"spotifyglass.native.eq.";
+static NSString *const kNativeEqInfix = @".com.spotify.feature.equalizer.";
+
 static NSDictionary *storedDefaults(void) {
     return [NSUserDefaults.standardUserDefaults persistentDomainForName:NSBundle.mainBundle.bundleIdentifier] ?: @{};
 }
@@ -36,6 +41,10 @@ void SGExportSettings(void) {
     NSMutableDictionary *settings = [NSMutableDictionary dictionary];
     [storedDefaults() enumerateKeysAndObjectsUsingBlock:^(NSString *key, id value, BOOL *stop) {
         if (isSetting(key) && [NSJSONSerialization isValidJSONObject:@[value]]) settings[key] = value;
+        NSRange infix = [key rangeOfString:kNativeEqInfix];
+        if (infix.location != NSNotFound && infix.location > 0 && ![key hasPrefix:@"spotifyglass."] && [NSJSONSerialization isValidJSONObject:@[value]]) {
+            settings[[kNativeEqPrefix stringByAppendingString:[key substringFromIndex:NSMaxRange(infix)]]] = value;
+        }
     }];
     NSDictionary *file = @{
         @"mod": @(SG_VERSION),
@@ -162,9 +171,25 @@ static void importSettings(NSDictionary *settings) {
     for (NSString *key in stored) {
         if (isSetting(key)) [store removeObjectForKey:key];
     }
+    // This login's account id, from any of Spotify's own per-account keys.
+    NSString *account;
+    for (NSString *key in stored) {
+        NSRange mark = [key rangeOfString:@".com.spotify."];
+        if (mark.location != NSNotFound && mark.location > 0 && ![key hasPrefix:@"spotifyglass."]) { account = [key substringToIndex:mark.location]; break; }
+    }
     NSUInteger skipped = 0;
     for (NSString *key in settings) {
         id value = settings[key];
+        if ([key hasPrefix:kNativeEqPrefix]) {
+            NSString *name = [key substringFromIndex:kNativeEqPrefix.length];
+            BOOL known = [name isEqualToString:@"on"] || [name isEqualToString:@"values"];
+            if (known && account && ([value isKindOfClass:NSNumber.class] || [value isKindOfClass:NSArray.class])) {
+                [store setObject:value forKey:[NSString stringWithFormat:@"%@%@%@", account, kNativeEqInfix, name]];
+            } else {
+                skipped++;
+            }
+            continue;
+        }
         id current = stored[key];
         BOOL fits = isSetting(key)
             && [NSPropertyListSerialization propertyList:value isValidForFormat:NSPropertyListBinaryFormat_v1_0]
