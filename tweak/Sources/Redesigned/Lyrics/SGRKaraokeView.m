@@ -375,20 +375,20 @@ static const CGFloat kSecondShare = 0.67, kThirdShare = 0.54;
     if (!(self = [super init])) return nil;
     CGFloat sizes[3] = {size, round(size * kSecondShare), round(size * kThirdShare)};
     NSUInteger spoken = [order indexOfObject:@(SGRLyricsTextPronunciation)];
-    if (romanised) _romanised = [UIFont systemFontOfSize:spoken > 0 && spoken < 3 ? sizes[spoken] : sizes[1] weight:UIFontWeightSemibold];
+    if (romanised) _romanised = SGRLyricsFont(spoken > 0 && spoken < 3 ? sizes[spoken] : sizes[1], UIFontWeightSemibold);
     NSMutableArray<NSNumber *> *shown = [NSMutableArray array];
     for (NSUInteger place = 0; place < order.count && place < 3; place++) {
         SGRLyricsText text = order[place].integerValue;
         if ((text == SGRLyricsTextPronunciation && !pronunciation) || (text == SGRLyricsTextTranslation && !translation)) continue;
         CGFloat points = shown.count ? sizes[place] : size;
-        UIFont *font = [UIFont systemFontOfSize:points weight:text == SGRLyricsTextTranslation ? UIFontWeightSemibold : UIFontWeightBold];
+        UIFont *font = SGRLyricsFont(points, text == SGRLyricsTextTranslation ? UIFontWeightSemibold : UIFontWeightBold);
         if (text == SGRLyricsTextLyrics) _lyrics = font;
         else if (text == SGRLyricsTextPronunciation) _pronunciation = font;
         else _translation = font;
         [shown addObject:@(text)];
     }
     if (!_lyrics) {   // an order without the lyrics in it is not one to trust
-        _lyrics = [UIFont systemFontOfSize:size weight:UIFontWeightBold];
+        _lyrics = SGRLyricsFont(size, UIFontWeightBold);
         [shown insertObject:@(SGRLyricsTextLyrics) atIndex:0];
     }
     _order = shown;
@@ -397,8 +397,8 @@ static const CGFloat kSecondShare = 0.67, kThirdShare = 0.54;
 
 - (SGRKaraokeStyle *)backing {
     SGRKaraokeStyle *backing = [SGRKaraokeStyle new];
-    backing->_lyrics = [UIFont systemFontOfSize:round(_lyrics.pointSize * kBackingScale) weight:UIFontWeightBold];
-    if (_pronunciation) backing->_pronunciation = [UIFont systemFontOfSize:round(_pronunciation.pointSize * kBackingScale) weight:UIFontWeightBold];
+    backing->_lyrics = SGRLyricsFont(round(_lyrics.pointSize * kBackingScale), UIFontWeightBold);
+    if (_pronunciation) backing->_pronunciation = SGRLyricsFont(round(_pronunciation.pointSize * kBackingScale), UIFontWeightBold);
     NSMutableArray<NSNumber *> *order = [_order mutableCopy];
     [order removeObject:@(SGRLyricsTextTranslation)];
     backing->_order = order;
@@ -1428,8 +1428,9 @@ typedef struct {
 // and the wave every held word's, so a change is the song measured again in it and crossfaded over.
 - (void)takeLook {
     SGRLyricsLook look = SGRLyricsLookNow();
-    _fontSize = look.size;
-    _lineGap = look.spacing;
+    CGFloat large = SGRLyricsLargeScale();
+    _fontSize = round(look.size * large);
+    _lineGap = round(look.spacing * large);
     _blurPerLine = kBlurPerLine * look.blur;
     _maxBlur = kMaxBlur * look.blur;
     sgr_glowScale = look.glow;
@@ -1438,7 +1439,7 @@ typedef struct {
 
 - (void)lookChanged {
     [self takeLook];
-    _font = [UIFont systemFontOfSize:_fontSize weight:UIFontWeightBold];
+    _font = SGRLyricsFont(_fontSize, UIFontWeightBold);
     [_dots removeFromSuperview];   // made again in the new font, at the next frame with a break open
     _dots = nil;
     [self restyle];
@@ -1850,7 +1851,7 @@ static BOOL anyUntranslated(NSArray<SGKaraokeLine *> *lines) {
     _builtWidth = self.bounds.size.width;
     CGFloat width = _builtWidth - 2 * _margin;
     if (width <= 0) return;
-    _font = [UIFont systemFontOfSize:_fontSize weight:UIFontWeightBold];
+    _font = SGRLyricsFont(_fontSize, UIFontWeightBold);
     SGRKaraokeStyle *style = _style = [self styleNow];
     NSArray<SGKaraokeLine *> *lines = _lines;
     CGFloat gap = _lineGap;
