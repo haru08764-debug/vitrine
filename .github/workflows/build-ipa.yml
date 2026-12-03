@@ -11,7 +11,7 @@ on:
         description: "Where to put the result"
         default: artifacts
         type: choice
-        options: [artifacts, filebin, both]
+        options: [artifacts, filebin, both, gofile]
 
 env:
   THEOS: ${{ github.workspace }}/theos
@@ -48,14 +48,14 @@ jobs:
       - run: make release
 
       - uses: actions/upload-artifact@v5
-        if: inputs.upload_method != 'filebin'
+        if: inputs.upload_method == 'artifacts' || inputs.upload_method == 'both'
         with:
           name: vitrine.ipa
           path: out/*.ipa
           if-no-files-found: error
 
       - name: Upload to filebin.net
-        if: inputs.upload_method != 'artifacts'
+        if: inputs.upload_method == 'filebin' || inputs.upload_method == 'both'
         run: |
           BIN="vitrine-${{ github.run_id }}"
           echo "### filebin.net download" >> "$GITHUB_STEP_SUMMARY"
@@ -64,3 +64,14 @@ jobs:
             echo "- https://filebin.net/$BIN/$(basename "$f")" >> "$GITHUB_STEP_SUMMARY"
           done
           echo "- _filebin deletes bins after a few days of inactivity, download promptly._" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload to gofile.io
+        if: inputs.upload_method == 'gofile'
+        run: |
+          for f in out/*.ipa; do
+            curl -fsS -F "file=@$f" https://upload.gofile.io/uploadfile > gofile.json
+            LINK=$(grep -o '"downloadPage":"[^"]*"' gofile.json | cut -d'"' -f4)
+            echo "### gofile.io download" >> "$GITHUB_STEP_SUMMARY"
+            echo "- $LINK" >> "$GITHUB_STEP_SUMMARY"
+            echo "GOFILE_LINK $LINK"
+          done
