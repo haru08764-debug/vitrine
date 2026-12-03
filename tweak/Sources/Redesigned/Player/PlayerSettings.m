@@ -345,7 +345,8 @@ UIViewController *SGRPlayerSettingsPage(NSArray *more) {
     reset.color = SGRed();
     NSArray<SGModRow *> *fluid = @[
         fluidSlider(@"Speed", SGRFluidSpeed, @"%"), fluidSlider(@"Warp", SGRFluidWarp, @"%"), fluidSlider(@"Blur", SGRFluidBlur, @""),
-        fluidSlider(@"Saturation", SGRFluidSaturation, @"%"), fluidSlider(@"Brightness", SGRFluidBrightness, @"%"), reset,
+        fluidSlider(@"Saturation", SGRFluidSaturation, @"%"), fluidSlider(@"Brightness", SGRFluidBrightness, @"%"),
+        SGSwitchRow(@"Flowing warp", @"Spicy Lyrics' look: the cover bent by drifting noise. Warp is how much. Applies after you restart Spotify.", SGRKeyFluidShader), reset,
     ];
     for (SGModRow *row in fluid) row.visible = ^BOOL { return SGRPlayerBackground() == SGRPlayerBackgroundFluid; };
 
