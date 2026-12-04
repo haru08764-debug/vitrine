@@ -1,3 +1,4 @@
+#import "Core/SGLog.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <OSLog/OSLog.h>
 #import <sys/utsname.h>
@@ -111,6 +112,11 @@ void SGShareDiagnostics(void) {
     NSUInteger keep = MIN(lines.count, 1500);
     [text appendString:[[lines subarrayWithRange:NSMakeRange(lines.count - keep, keep)] componentsJoinedByString:@"\n"]];
     if (!lines.count) [text appendFormat:@"(none: %@)", error.localizedDescription ?: @"the log is empty"];
+    // The lines kept in memory: the system log read-back above can be empty on a phone that still logged them.
+    [text appendString:@"\n\n== log, kept in memory\n"];
+    for (NSDictionary *entry in SGLogRecent(0)) {
+        [text appendFormat:@"%@ %@\n", [NSDate dateWithTimeIntervalSince1970:[entry[@"t"] doubleValue]], entry[@"text"]];
+    }
     NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
     NSString *config = [NSString stringWithContentsOfURL:[caches URLByAppendingPathComponent:@"Vitrine/live-config.txt"]
                                                 encoding:NSUTF8StringEncoding error:nil];
