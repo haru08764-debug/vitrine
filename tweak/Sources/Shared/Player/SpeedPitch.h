@@ -27,6 +27,8 @@ BOOL SGPlayerMenuReplaced(UIViewController *menu);
 double SGPlayerSpeed(void);
 // Whether speed can apply: Spotify's output was taken over when it wired it.
 BOOL SGPlayerSpeedAllowed(void);
+// Whether any of Spotify's outputs rendered sound in the last `within` seconds (any chain).
+BOOL SGPlayerAnyOutputSounded(double within);
 void SGSetPlayerSpeed(double speed);
 // Semitones Spotify's output is moved by, 0 when it is not.
 float SGPlayerPitch(void);
