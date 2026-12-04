@@ -1025,6 +1025,19 @@ BOOL SGPlayerAnyOutputSounded(double within) {
     return NO;
 }
 
+NSString *SGPlayerOutputSummary(void) {
+    uint64_t now = mach_absolute_time();
+    NSMutableString *text = [NSMutableString stringWithFormat:@"reachable %d, music %@", sg_reachable, music() ? @"set" : @"none"];
+    for (int i = 0; i < kMaxOutputs; i++) {
+        Output *output = &sg_outputs[i];
+        if (!atomic_load(&output->unit)) continue;
+        uint64_t at = atomic_load(&output->loudAt);
+        [text appendFormat:@"; out%d running %d taken %d music %d sound %@ client %.0f Hz hw %.0f Hz", i, atomic_load(&output->running), atomic_load(&output->taken),
+            output == music(), at ? [NSString stringWithFormat:@"%.1fs ago", seconds(now - at)] : @"never", rateOf(&output->client), rateOf(&output->hardware)];
+    }
+    return text;
+}
+
 // The position Spotify counted in the last -position on this thread, before the own clock and before Sing's lead.
 static _Thread_local double sg_spotifyPosition;
 
