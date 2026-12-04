@@ -1054,7 +1054,18 @@ static void tick(void) {
     BOOL rendered = atomic_exchange(&sg_rendered, false) || SGPlayerAnyOutputSounded(kNoOutputFor), playing = player.isPlaying && !player.isPaused && !player.isLoading;
     if (rendered || !playing || sg_interrupted) silentSince = 0;
     else if (!silentSince) silentSince = now;
-    BOOL elsewhere = silentSince && now - silentSince >= kNoOutputFor && !(atomic_load(&sg_outputStarted) && !SGPlayerSpeedAllowed());
+    // Elsewhere is only claimed once this iPhone has been heard playing in this launch: sound that stops is
+    // Spotify moving to another device. Sound never seen is an output this build cannot see, not another device.
+    static BOOL heardHere;
+    if (rendered) heardHere = YES;
+    BOOL elsewhere = heardHere && silentSince && now - silentSince >= kNoOutputFor && !(atomic_load(&sg_outputStarted) && !SGPlayerSpeedAllowed());
+    static CFAbsoluteTime lastWhy;
+    if (playing && !rendered && silentSince && now - silentSince >= kNoOutputFor && now - lastWhy > 30) {
+        lastWhy = now;
+        SGLog(@"sing: no sound seen for %.0f s while Spotify plays: heardHere %d, outputStarted %d, staged %d, engine %d, taken %d, interrupted %d; %@",
+              now - silentSince, heardHere, atomic_load(&sg_outputStarted), atomic_load(&sg_staged), atomic_load(&sg_engine) != NULL,
+              SGPlayerSpeedAllowed(), sg_interrupted, SGPlayerOutputSummary());
+    }
     if (elsewhere != sg_elsewhere) {
         sg_elsewhere = elsewhere;
         if (SGSingOn() && readRefusal()) {
