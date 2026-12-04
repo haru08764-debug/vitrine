@@ -1012,6 +1012,19 @@ BOOL SGPlayerSpeedAllowed(void) {
     return tapped();
 }
 
+// Whether any of Spotify's outputs on this iPhone rendered sound in the last `within` seconds, taken over or not,
+// the music's or not: what plays here, whatever chain it came through (Sing's check for Spotify playing elsewhere).
+BOOL SGPlayerAnyOutputSounded(double within) {
+    uint64_t now = mach_absolute_time();
+    for (int i = 0; i < kMaxOutputs; i++) {
+        Output *output = &sg_outputs[i];
+        if (!atomic_load(&output->unit)) continue;
+        uint64_t at = atomic_load(&output->loudAt);
+        if (at && seconds(now - at) < within) return YES;
+    }
+    return NO;
+}
+
 // The position Spotify counted in the last -position on this thread, before the own clock and before Sing's lead.
 static _Thread_local double sg_spotifyPosition;
 
