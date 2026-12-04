@@ -29,6 +29,8 @@ double SGPlayerSpeed(void);
 BOOL SGPlayerSpeedAllowed(void);
 // Whether any of Spotify's outputs rendered sound in the last `within` seconds (any chain).
 BOOL SGPlayerAnyOutputSounded(double within);
+// One line saying what Spotify's outputs are doing (how many, running, taken over, ms since sound), for the log.
+NSString *SGPlayerOutputSummary(void);
 void SGSetPlayerSpeed(double speed);
 // Semitones Spotify's output is moved by, 0 when it is not.
 float SGPlayerPitch(void);
