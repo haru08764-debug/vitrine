@@ -3,6 +3,7 @@
 #import <mach-o/loader.h>
 #import <mach-o/nlist.h>
 #import <string.h>
+#import <dlfcn.h>
 #import "SGRebind.h"
 #import "SGLog.h"
 
@@ -34,7 +35,7 @@ static BOOL writeSlot(void **slot, void *value, BOOL readOnly) {
 BOOL SGRebindImport(const char *symbol, void *replacement, void **original) {
     intptr_t slide = 0;
     const struct mach_header_64 *header = mainExecutable(&slide);
-    if (!header) return NO;
+    if (!header) { SGLog(@"rebind %s: no main executable found", symbol); return NO; }
 
     const struct segment_command_64 *linkedit = NULL;
     const struct symtab_command *symtab = NULL;
@@ -49,7 +50,7 @@ BOOL SGRebindImport(const char *symbol, void *replacement, void **original) {
             dysymtab = (const struct dysymtab_command *)command;
         }
     }
-    if (!linkedit || !symtab || !dysymtab || !dysymtab->nindirectsyms) return NO;
+    if (!linkedit || !symtab || !dysymtab || !dysymtab->nindirectsyms) { SGLog(@"rebind %s: the executable has no symbol tables to read", symbol); return NO; }
 
     uintptr_t base = (uintptr_t)slide + (uintptr_t)(linkedit->vmaddr - linkedit->fileoff);
     const struct nlist_64 *symbols = (const struct nlist_64 *)(base + symtab->symoff);
@@ -67,9 +68,10 @@ BOOL SGRebindImport(const char *symbol, void *replacement, void **original) {
             break;
         }
     }
-    if (wanted == UINT32_MAX) return NO;
+    if (wanted == UINT32_MAX) { SGLog(@"rebind %s: the executable does not import it", symbol); return NO; }
 
     BOOL rebound = NO;
+    unsigned slotsFound = 0, writesFailed = 0;
     command = (const struct load_command *)(header + 1);
     for (uint32_t i = 0; i < header->ncmds; i++, command = (const struct load_command *)((const char *)command + command->cmdsize)) {
         if (command->cmd != LC_SEGMENT_64) continue;
@@ -86,11 +88,27 @@ BOOL SGRebindImport(const char *symbol, void *replacement, void **original) {
                 if (entry >= dysymtab->nindirectsyms || indirect[entry] != wanted) continue;
                 if (slots[k] == replacement) continue;
                 void *held = slots[k];
-                if (!writeSlot(&slots[k], replacement, readOnly)) continue;
+                slotsFound++;
+                if (!writeSlot(&slots[k], replacement, readOnly)) { writesFailed++; continue; }
                 if (original && !*original) *original = held;
                 rebound = YES;
             }
         }
     }
-    return rebound;
+    if (rebound) {
+        SGLog(@"rebind %s: %u slot(s) rebound", symbol, slotsFound - writesFailed);
+        return YES;
+    }
+    // The slots could not be written (a page dyld keeps read only): dyld's own interposing writes them itself.
+    typedef struct { const void *replacement; const void *replacee; } Tuple;
+    typedef void (*Interpose)(const struct mach_header *, const Tuple *, size_t);
+    Interpose interpose = (Interpose)dlsym(RTLD_DEFAULT, "dyld_dynamic_interpose");
+    void *real = dlsym(RTLD_DEFAULT, symbol);
+    SGLog(@"rebind %s: %u slot(s) found, %u not writable; dyld_dynamic_interpose %@, symbol %@", symbol, slotsFound, writesFailed,
+          interpose ? @"found" : @"missing", real ? @"found" : @"missing");
+    if (!slotsFound || !interpose || !real) return NO;
+    Tuple tuple = {replacement, real};
+    interpose((const struct mach_header *)header, &tuple, 1);
+    if (original && !*original) *original = real;
+    return YES;
 }
