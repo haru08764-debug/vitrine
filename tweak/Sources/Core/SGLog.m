@@ -1,8 +1,7 @@
 #import "SGLog.h"
 #import <os/lock.h>
 
-#if SG_DRIVER
-// The last lines, for the phone driver. They come from any thread, so a lock, never the main queue.
+// The last lines, for Share diagnostics and the phone driver. They come from any thread, so a lock, never the main queue.
 static const NSUInteger kRemembered = 2000;
 static os_unfair_lock sg_logLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableArray<NSDictionary *> *sg_logLines;
@@ -33,8 +32,6 @@ uint64_t SGLogLastSeq(void) {
     os_unfair_lock_unlock(&sg_logLock);
     return seq;
 }
-#endif
-
 // The unified log cuts a message at about 1 KB, so long dumps go out as numbered parts.
 void SGLogLong(NSString *tag, NSString *text) {
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
