@@ -1051,7 +1051,7 @@ static void tick(void) {
     // Its output reached but not taken over is a failure of its own (SGSingCurrentState).
     static CFAbsoluteTime silentSince;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    BOOL rendered = atomic_exchange(&sg_rendered, false), playing = player.isPlaying && !player.isPaused && !player.isLoading;
+    BOOL rendered = atomic_exchange(&sg_rendered, false) || SGPlayerAnyOutputSounded(kNoOutputFor), playing = player.isPlaying && !player.isPaused && !player.isLoading;
     if (rendered || !playing || sg_interrupted) silentSince = 0;
     else if (!silentSince) silentSince = now;
     BOOL elsewhere = silentSince && now - silentSince >= kNoOutputFor && !(atomic_load(&sg_outputStarted) && !SGPlayerSpeedAllowed());
