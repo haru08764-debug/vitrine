@@ -311,9 +311,14 @@ static void askCatalog(NSString *address, NSString *path, BOOL renew, void (^don
 }
 
 // `found` is the search's results of that type.
-static void search(NSString *type, NSString *term, NSString *extend, BOOL renew, void (^done)(NSArray *found, BOOL answered)) {
-    NSString *address = [NSString stringWithFormat:@"%@?term=%@&types=%@&limit=10&extend=%@", kSearch, escaped(term), type, extend];
+static void searchIn(NSString *storefront, NSString *type, NSString *term, NSString *extend, BOOL renew, void (^done)(NSArray *found, BOOL answered)) {
+    NSString *base = [kSearch stringByReplacingOccurrencesOfString:@"/catalog/us/" withString:[NSString stringWithFormat:@"/catalog/%@/", storefront]];
+    NSString *address = [NSString stringWithFormat:@"%@?term=%@&types=%@&limit=10&extend=%@", base, escaped(term), type, extend];
     askCatalog(address, [NSString stringWithFormat:@"results/%@/data", type], renew, done);
+}
+
+static void search(NSString *type, NSString *term, NSString *extend, BOOL renew, void (^done)(NSArray *found, BOOL answered)) {
+    searchIn(@"us", type, term, extend, renew, done);
 }
 
 // Runs `look` once per key and launch. `look` calls `answer` exactly once; `keep` is NO for a failure
@@ -382,37 +387,57 @@ void SGMotionAlbumCover(NSString *artist, NSString *album, SGMotionShape shape, 
         done(nil);
         return;
     }
-    NSString *key = [NSString stringWithFormat:@"album\n%ld\n%@\n%@", (long)shape, artistKey, albumKey];
+    // "v2": answers kept before artists were matched in the user's own storefront said "none" for a localized
+    // artist name (Spotify's "カニエ・ウェスト" against Apple's "Kanye West"), so they are not read.
+    NSString *key = [NSString stringWithFormat:@"album\nv2\n%ld\n%@\n%@", (long)shape, artistKey, albumKey];
     // The remote file is what is kept: the store may drop its local copy later in the launch.
     lookUp(key, ^(NSURL *remote) { SGMotionFile(remote, done); }, ^(void (^answer)(id, BOOL)) {
         NSString *term = [NSString stringWithFormat:@"%@ %@", artist, SGMotionSearchName(album)];
-        search(@"albums", term, @"editorialVideo", YES, ^(NSArray *found, BOOL answered) {
-            if (!answered) {
-                answer(nil, NO);
-                return;
-            }
-            // Editions share a key (Midnights and Midnights (3am Edition), clean and explicit), and only one of
-            // them may have the motion: the album of the same name first, then the first edition that has it.
-            NSString *video = nil, *exact = plain(album);
-            for (int pass = 0; pass < 2 && !video; pass++) {
-                for (id result in found) {
-                    id attributes = dig(result, @"attributes");
-                    if (!sameArtist(artistKey, SGMotionNameKey(dig(attributes, @"artistName")))) continue;
-                    id name = dig(attributes, @"name");
-                    if (pass == 0 ? ![name isKindOfClass:NSString.class] || ![plain(name) isEqualToString:exact]
-                                  : ![SGMotionNameKey(name) isEqualToString:albumKey]) continue;
-                    video = videoOf(dig(attributes, @"editorialVideo"), shape);
-                    if (video) break;
+        // The US storefront first, then the one of the user's region: Spotify names an artist in the app's
+        // language, and Apple names it that way only in its own storefront for that language.
+        NSMutableArray<NSString *> *storefronts = [NSMutableArray arrayWithObject:@"us"];
+        NSString *region = NSLocale.currentLocale.countryCode.lowercaseString;
+        if (region.length == 2 && ![region isEqualToString:@"us"]) [storefronts addObject:region];
+        __block void (^ask)(NSUInteger) = nil;
+        void (^step)(NSUInteger) = ^(NSUInteger index) {
+            searchIn(storefronts[index], @"albums", term, @"editorialVideo", YES, ^(NSArray *found, BOOL answered) {
+                BOOL last = index + 1 >= storefronts.count;
+                if (!answered) {
+                    ask = nil;
+                    answer(nil, NO);
+                    return;
                 }
-            }
-            NSURL *master = video ? [NSURL URLWithString:video] : nil;
-            SGLog(@"motion: %@ by %@ has %@", album, artist, master ? @"an animated cover" : @"no animated cover");
-            if (!master) {
-                answer(nil, YES);
-                return;
-            }
-            wholeFileOf(master, pixels, answer);
-        });
+                // Editions share a key (Midnights and Midnights (3am Edition), clean and explicit), and only one of
+                // them may have the motion: the album of the same name first, then the first edition that has it.
+                NSString *video = nil, *exact = plain(album);
+                for (int pass = 0; pass < 2 && !video; pass++) {
+                    for (id result in found) {
+                        id attributes = dig(result, @"attributes");
+                        if (!sameArtist(artistKey, SGMotionNameKey(dig(attributes, @"artistName")))) continue;
+                        id name = dig(attributes, @"name");
+                        if (pass == 0 ? ![name isKindOfClass:NSString.class] || ![plain(name) isEqualToString:exact]
+                                      : ![SGMotionNameKey(name) isEqualToString:albumKey]) continue;
+                        video = videoOf(dig(attributes, @"editorialVideo"), shape);
+                        if (video) break;
+                    }
+                }
+                NSURL *master = video ? [NSURL URLWithString:video] : nil;
+                SGLog(@"motion: %@ by %@ has %@ (%@ storefront)", album, artist, master ? @"an animated cover" : @"no animated cover", storefronts[index]);
+                if (!master) {
+                    if (!last) {
+                        ask(index + 1);
+                        return;
+                    }
+                    ask = nil;
+                    answer(nil, YES);
+                    return;
+                }
+                ask = nil;
+                wholeFileOf(master, pixels, answer);
+            });
+        };
+        ask = step;
+        step(0);
     });
 }
 
