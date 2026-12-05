@@ -7,7 +7,28 @@
 #import "SGRebind.h"
 #import "SGLog.h"
 
+// Spotify's own executable. Run inside a container app (LiveContainer), the process's MH_EXECUTE is the container's,
+// and Spotify's binary is loaded as an image of its own: it is found by the path the app's bundle says it has.
 static const struct mach_header_64 *mainExecutable(intptr_t *slide) {
+    NSString *path = NSBundle.mainBundle.executablePath;
+    const char *want = path.UTF8String;
+    const char *leaf = path.lastPathComponent.UTF8String;
+    NSString *appLeaf = path.stringByDeletingLastPathComponent.lastPathComponent;
+    int best = -1;
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const struct mach_header *header = _dyld_get_image_header(i);
+        const char *name = _dyld_get_image_name(i);
+        if (header->magic != MH_MAGIC_64 || !name || !want) continue;
+        if (strcmp(name, want) == 0) { best = (int)i; break; }
+        NSString *image = @(name);
+        if (best < 0 && [image.lastPathComponent isEqualToString:@(leaf)] && [image.stringByDeletingLastPathComponent.lastPathComponent isEqualToString:appLeaf]) best = (int)i;
+    }
+    if (best >= 0) {
+        static BOOL logged;
+        if (!logged) { logged = YES; SGLog(@"rebind: Spotify's binary is image %d, %s (type %u)", best, _dyld_get_image_name(best), ((const struct mach_header *)_dyld_get_image_header(best))->filetype); }
+        *slide = _dyld_get_image_vmaddr_slide(best);
+        return (const struct mach_header_64 *)_dyld_get_image_header(best);
+    }
     for (uint32_t i = 0; i < _dyld_image_count(); i++) {
         const struct mach_header *header = _dyld_get_image_header(i);
         if (header->magic != MH_MAGIC_64 || header->filetype != MH_EXECUTE) continue;
