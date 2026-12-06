@@ -601,11 +601,75 @@ static CGRect blockFrame(NSString *text, UIFont *font, CGFloat width, CGFloat to
     return CGRectMake(0, top, width, ceil(bounds.size.height));
 }
 
+// A word wider than the page cannot wrap, since a row only breaks between words: a line with no spaces
+// (Japanese, Chinese) that a source gives as one word ran off the right edge. Such a word is cut into
+// pieces that fit, laid flush, each given its share of the word's time.
+static CGFloat wordWidth(NSString *text, UIFont *font) {
+    return ceil([text sizeWithAttributes:@{NSFontAttributeName: font}].width);
+}
+
+static NSArray<SGKaraokeWord *> *fitWords(NSArray<SGKaraokeWord *> *words, UIFont *font, CGFloat width) {
+    if (!words.count || !font || width <= 0) return words;
+    BOOL over = NO;
+    for (SGKaraokeWord *word in words) {
+        if (wordWidth(word.text, font) > width) { over = YES; break; }
+    }
+    if (!over) return words;
+    NSMutableArray<SGKaraokeWord *> *fitted = [NSMutableArray arrayWithCapacity:words.count + 4];
+    for (SGKaraokeWord *word in words) {
+        if (wordWidth(word.text, font) <= width) {
+            [fitted addObject:word];
+            continue;
+        }
+        NSMutableArray<NSString *> *pieces = [NSMutableArray array];
+        NSMutableString *current = [NSMutableString string];
+        [word.text enumerateSubstringsInRange:NSMakeRange(0, word.text.length) options:NSStringEnumerationByComposedCharacterSequences
+                                   usingBlock:^(NSString *sub, NSRange r, NSRange er, BOOL *stop) {
+            if (current.length && wordWidth([current stringByAppendingString:sub], font) > width) {
+                [pieces addObject:[current copy]];
+                [current setString:@""];
+            }
+            [current appendString:sub];
+        }];
+        if (current.length) [pieces addObject:[current copy]];
+        double total = MAX(1, word.text.length), pos = 0;
+        for (NSUInteger i = 0; i < pieces.count; i++) {
+            SGKaraokeWord *piece = [SGKaraokeWord new];
+            piece.text = pieces[i];
+            piece.start = word.start + llround((word.end - word.start) * pos / total);
+            pos += pieces[i].length;
+            piece.end = word.start + llround((word.end - word.start) * pos / total);
+            piece.joined = i ? YES : word.joined;
+            [fitted addObject:piece];
+        }
+    }
+    return fitted;
+}
+
+// The line with its words (and its pronunciation's) cut to fit the page; the line itself when they do.
+static SGKaraokeLine *fittedLine(SGKaraokeLine *line, CGFloat width, SGRKaraokeStyle *style) {
+    NSArray<SGKaraokeWord *> *words = fitWords(line.words, style.lyrics, width);
+    SGKaraokeLine *spoken = line.pronunciation;
+    if (spoken && style.pronunciation) {
+        NSArray<SGKaraokeWord *> *fit = fitWords(spoken.words, style.pronunciation, width);
+        if (fit != spoken.words) {
+            spoken = [spoken copy];
+            spoken.words = fit;
+        }
+    }
+    if (words == line.words && spoken == line.pronunciation) return line;
+    SGKaraokeLine *copy = [line copy];
+    copy.words = words;
+    copy.pronunciation = spoken;
+    return copy;
+}
+
 // The texts a line has, in the style's order, the lyrics and their pronunciation set as a pair where
 // the order has them side by side, the line in Latin letters right under the lyrics where it is not
 // already spelled out by the pronunciation, and the backing row after that. `right` is the side a backing
 // row keeps to, its line's; -1 for a line of its own, which takes its side from its voice and script.
 static SGRKaraokeLayout *layOut(SGKaraokeLine *line, CGFloat width, SGRKaraokeStyle *style, NSInteger right) {
+    line = fittedLine(line, width, style);
     SGRKaraokeLayout *layout = [SGRKaraokeLayout new];
     layout.right = right >= 0 ? right : alignsRight(line);
     layout.translation = layout.romanised = CGRectNull;
@@ -856,13 +920,14 @@ static double wholeFrom(SGKaraokeLine *run, BOOL sweepsEstimates) {
     self.accessibilityLabel = SGKaraokeLineText(line);
     self.accessibilityTraits = UIAccessibilityTraitButton;
     BOOL backing = under != nil;
-    SGRKaraokeLayout *layout = layOut(line, width, style, backing ? under.right : -1);
+    SGKaraokeLine *fit = fittedLine(line, width, style);
+    SGRKaraokeLayout *layout = layOut(fit, width, style, backing ? under.right : -1);
     _right = layout.right;
     NSMutableArray<SGRKaraokeSweep *> *sweeps = [NSMutableArray array];
-    SGRKaraokeSweep *sung = [self sweepOf:line.words font:style.lyrics frames:layout.lyricFrames offsets:layout.lyricOffsets
-                                wholeFrom:wholeFrom(line, sweepsEstimates)];
-    SGRKaraokeSweep *spoken = [self sweepOf:line.pronunciation.words font:style.pronunciation frames:layout.spokenFrames
-                                    offsets:layout.spokenOffsets wholeFrom:wholeFrom(line.pronunciation, sweepsEstimates)];
+    SGRKaraokeSweep *sung = [self sweepOf:fit.words font:style.lyrics frames:layout.lyricFrames offsets:layout.lyricOffsets
+                                wholeFrom:wholeFrom(fit, sweepsEstimates)];
+    SGRKaraokeSweep *spoken = [self sweepOf:fit.pronunciation.words font:style.pronunciation frames:layout.spokenFrames
+                                    offsets:layout.spokenOffsets wholeFrom:wholeFrom(fit.pronunciation, sweepsEstimates)];
     if (sung) [sweeps addObject:sung];
     if (spoken) [sweeps addObject:spoken];
     _sweeps = sweeps;
