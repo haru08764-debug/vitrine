@@ -1,5 +1,7 @@
 #import "SGPageStyle.h"
 #import "Core/SGCore.h"
+extern NSString *SGJa(NSString *text);
+extern BOOL SGIsJapanese(void);
 
 static UIFont *sg_spotifyFont;
 
@@ -75,6 +77,7 @@ UIImageView *SGSymbolView(NSString *name, CGFloat size, UIImageSymbolWeight weig
 
 // A gray note in a wrapper view, for the table header and footer.
 UIView *SGNote(NSString *text) {
+    text = SGJa(text);
     UILabel *label = [UILabel new];
     label.text = text;
     label.font = SGSubtitleFont();
@@ -197,6 +200,8 @@ const CGFloat SGSectionGap = 20;
 // Every page below draws the same row: a 13pt white title over an 11pt gray subtitle in Spotify's typeface,
 // with an optional symbol in the leading slot.
 void SGFillCell(UITableViewCell *cell, NSString *title, NSString *subtitle, UIColor *color, NSString *symbolName) {
+    title = SGJa(title);
+    subtitle = SGJa(subtitle);
     UIListContentConfiguration *content = [UIListContentConfiguration subtitleCellConfiguration];
     content.text = title;
     content.secondaryText = subtitle;
@@ -218,6 +223,7 @@ void SGFillCell(UITableViewCell *cell, NSString *title, NSString *subtitle, UICo
 }
 
 UIView *SGSectionHeader(UITableView *table, NSString *title) {
+    title = SGJa(title);
     UILabel *label = [UILabel new];
     label.text = title.uppercaseString;
     label.font = SGSubtitleFont();
@@ -245,6 +251,7 @@ static CGFloat footerTextHeight(UITableView *table, NSString *text) {
 }
 
 UIView *SGSectionFooter(UITableView *table, NSString *text) {
+    text = SGJa(text);
     UILabel *label = [UILabel new];
     label.text = text;
     label.font = SGSubtitleFont();
@@ -259,6 +266,7 @@ UIView *SGSectionFooter(UITableView *table, NSString *text) {
 }
 
 CGFloat SGSectionFooterHeight(UITableView *table, NSString *text) {
+    text = SGJa(text);
     return kFooterTop + footerTextHeight(table, text) + kFooterBottom;
 }
 
