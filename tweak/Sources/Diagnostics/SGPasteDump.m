@@ -4,7 +4,9 @@
 #import <objc/runtime.h>
 
 static BOOL sgpd_hit(const char *name) {
-    return strstr(name, "PlaylistCuration") || strstr(name, "ATP") || strstr(name, "AddToPlaylist");
+    static const char *k[] = {"ATPMainView", "ATPTableView", "ATPViewController", "ATPContainerViewController", "ATPViewControllerWrapper", "ATPPlaceholderCell", "ATPDoneButtonView", "ATPEditClipView"};
+    for (unsigned i = 0; i < sizeof(k) / sizeof(k[0]); i++) if (strstr(name, k[i])) return YES;
+    return NO;
 }
 
 static void sgpd_walk(UIView *v, NSUInteger depth, NSMutableString *out, BOOL *found) {
@@ -43,10 +45,28 @@ static NSString *sgpd_classes(void) {
     return out;
 }
 
+static void sgpd_vc(UIViewController *vc, NSUInteger depth, NSMutableString *out, BOOL *found) {
+    if (!vc || depth > 30) return;
+    const char *cn = class_getName(vc.class);
+    if (sgpd_hit(cn)) *found = YES;
+    [out appendFormat:@"%@VC %s view=%@\n", [@"" stringByPaddingToLength:depth withString:@" " startingAtIndex:0], cn, vc.isViewLoaded ? NSStringFromCGRect(vc.view.frame) : @"-"];
+    for (UIViewController *c in vc.childViewControllers) sgpd_vc(c, depth + 1, out, found);
+    if (vc.presentedViewController) sgpd_vc(vc.presentedViewController, depth + 1, out, found);
+}
+
 // Returns the tree text if it contains the sheet, else nil.
 static NSString *sgpd_capture(void) {
     NSMutableString *out = [NSMutableString string];
     BOOL found = NO;
+    [out appendString:@"WINDOWS\n"];
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            [out appendFormat:@"WINDOW %s level=%f hidden=%d key=%d\n", class_getName(w.class), w.windowLevel, w.hidden, w.isKeyWindow];
+            sgpd_vc(w.rootViewController, 1, out, &found);
+        }
+    }
+    [out appendString:@"\nVIEWS\n"];
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
         for (UIWindow *w in ((UIWindowScene *)scene).windows) sgpd_walk(w, 0, out, &found);
@@ -89,16 +109,17 @@ static void sgpd_banner(void) {
 
 __attribute__((constructor)) static void sgpd_init(void) {
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
-    [nc addObserverForName:UIApplicationDidFinishLaunchingNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
-        [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) {
+    // LiveContainer: the launch notification may already have fired, so start the timer directly.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSTimer scheduledTimerWithTimeInterval:0.3 repeats:YES block:^(NSTimer *t) {
             if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
             NSString *tree = sgpd_capture();
             if (tree) { sgpd_cache = tree; sgpd_cacheAt = NSDate.date; }
         }];
-    }];
+    });
     [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
         NSString *tree = sgpd_capture();
-        if (!tree && sgpd_cache && [NSDate.date timeIntervalSinceDate:sgpd_cacheAt] < 30) tree = sgpd_cache;
+        if (!tree && sgpd_cache && [NSDate.date timeIntervalSinceDate:sgpd_cacheAt] < 120) tree = sgpd_cache;
         if (tree) { sgpd_write(tree); sgpd_cache = nil; }
         // no sheet seen: clipboard left untouched
     }];
