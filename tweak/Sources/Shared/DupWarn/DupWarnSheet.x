@@ -110,7 +110,7 @@ static void sniff(NSURLSessionTask *task, NSData *data) {
         buffer = [NSMutableData new];
         objc_setAssociatedObject(task, &kSniffKey, buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (buffer.length <= 16 * 1024 * 1024) [buffer appendData:data];
+    if (data.length && buffer.length <= 16 * 1024 * 1024) [buffer appendData:data];
 }
 
 static void sniffEnd(NSURLSessionTask *task, NSError *error) {
