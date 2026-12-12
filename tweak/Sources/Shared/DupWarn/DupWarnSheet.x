@@ -1,6 +1,6 @@
 // DupWarn.h says what this is. The hooks half: the Add to playlist action hands over the track, the
-// sheet's table binder hands over the rows, and Spotify's URLSession delegates hand over the JSON the
-// name-to-playlist map is read from. The sheet's classes are Swift ones under dotted ObjC names, so
+// sheet's table binder hands over the rows. This diagnostic inspects only explicitly typed model
+// fields on the sheet. The sheet's classes are Swift ones under dotted ObjC names, so
 // MSHookMessageEx stands in for %hook.
 #import "Core/SGCore.h"
 #import <substrate.h>
@@ -8,7 +8,7 @@
 #import "DupWarn.h"
 
 static NSString *const kSuffix = @" ⚠️重複";
-static char kBaseKey, kColorKey, kURIKey, kSniffKey;
+static char kBaseKey, kColorKey, kURIKey;
 static __weak UITableView *sg_table;
 static NSRegularExpression *sg_countRe;
 
@@ -29,34 +29,60 @@ static void sg_mark(UILabel *label, NSString *base, NSString *suffix) {
 // :<class>), and whether the track in use is a guess from the player (≈ on the markers).
 static NSString *sg_execNote;
 static BOOL sg_guessed;
-// Experimental sniff diagnostics: delegate calls seen, tasks completed, JSON answers parsed. The
-// ?登録 marker carries them as c/d/j so a stalled registry says where the pipeline stopped.
-static NSUInteger sg_sniffCalls, sg_sniffDone, sg_jsonSeen;
-// Experimental: the last few parsed JSON answers, one line each, read by SGPasteDump's DUPWARN
-// section: which URL, its top keys, and how many playlist-ish strings it held.
-static NSMutableArray<NSString *> *sg_jsonNotes;
+// The sheet uses Swift models. Absent encodings and inline value types are never read as objects.
+static NSMutableArray<NSString *> *sg_modelNotes;
+static NSRegularExpression *sg_playlistURIRe;
 
-static void countStrings(id node, NSUInteger depth, NSUInteger *left, NSUInteger *spotify, NSUInteger *playlist, NSUInteger *maxDepth) {
-    if (!*left || depth > 60) return;
-    (*left)--;
-    if (depth > *maxDepth) *maxDepth = depth;
-    if ([node isKindOfClass:NSString.class]) {
-        NSString *s = node;
-        if (![s hasPrefix:@"spotify:"]) return;
-        (*spotify)++;
-        if ([s hasPrefix:@"spotify:playlist:"] ||
-            [s rangeOfString:@"^spotify:user:[^:]+:playlist:" options:NSRegularExpressionSearch].location != NSNotFound) (*playlist)++;
-        return;
+static Ivar modelIvar(id owner, const char *name) {
+    return owner ? class_getInstanceVariable(object_getClass(owner), name) : NULL;
+}
+
+static id typedObjectIvar(id owner, Ivar ivar) {
+    const char *encoding = ivar ? ivar_getTypeEncoding(ivar) : NULL;
+    return encoding && encoding[0] == '@' && encoding[1] != '?' ? object_getIvar(owner, ivar) : nil;
+}
+
+// Report metadata only. Never invoke arbitrary accessors or print a model, a string value, or an ID.
+static void noteModel(id owner, const char *name) {
+    if (!owner) return;
+    Ivar ivar = modelIvar(owner, name);
+    const char *encoding = ivar ? ivar_getTypeEncoding(ivar) : NULL;
+    id model = typedObjectIvar(owner, ivar);
+    Class cls = model ? object_getClass(model) : Nil;
+    NSMutableArray<NSString *> *properties = [NSMutableArray array];
+    NSMutableArray<NSString *> *uriFields = [NSMutableArray array];
+    if (cls) {
+        unsigned count = 0;
+        objc_property_t *list = class_copyPropertyList(cls, &count);
+        for (unsigned i = 0; i < MIN(count, 24u); i++) {
+            const char *property = property_getName(list[i]);
+            if (property) [properties addObject:[NSString stringWithUTF8String:property]];
+        }
+        free(list);
+        // Probe only declared identifier fields, never recurse into unrelated objects.
+        for (NSString *field in @[@"uri", @"URI", @"url", @"URL", @"playlistURI", @"playlistURL"]) {
+            id raw = typedObjectIvar(model, modelIvar(model, field.UTF8String));
+            if (!raw) {
+                NSString *backing = [@"_" stringByAppendingString:field];
+                raw = typedObjectIvar(model, modelIvar(model, backing.UTF8String));
+            }
+            NSString *value = SGURIString(raw);
+            if (value.length && value.length <= 256 &&
+                [sg_playlistURIRe numberOfMatchesInString:value options:0 range:NSMakeRange(0, value.length)]) {
+                [uriFields addObject:field];
+            }
+        }
     }
-    if ([node isKindOfClass:NSDictionary.class]) {
-        for (id v in [node allValues]) countStrings(v, depth + 1, left, spotify, playlist, maxDepth);
-    } else if ([node isKindOfClass:NSArray.class]) {
-        for (id v in node) countStrings(v, depth + 1, left, spotify, playlist, maxDepth);
-    }
+    NSString *line = [NSString stringWithFormat:@"%s.%s encoding=%s class=%s properties=[%@] playlist-uri-fields=[%@]",
+        class_getName(object_getClass(owner)), name, encoding && *encoding ? encoding : "unavailable",
+        cls ? class_getName(cls) : "unavailable", [properties componentsJoinedByString:@","],
+        [uriFields componentsJoinedByString:@","]];
+    if (!sg_modelNotes) sg_modelNotes = [NSMutableArray array];
+    if (![sg_modelNotes containsObject:line] && sg_modelNotes.count < 12) [sg_modelNotes addObject:line];
 }
 
 NSString *SGDupWarnDebugNotes(void) {
-    return sg_jsonNotes.count ? [sg_jsonNotes componentsJoinedByString:@"\n"] : @"(no JSON answers parsed yet)";
+    return sg_modelNotes.count ? [sg_modelNotes componentsJoinedByString:@"\n"] : @"(no sheet model inspected yet)";
 }
 
 // The row is an Encore ListRow: its subtitle label is the count ("923曲"), its title the playlist's
@@ -130,11 +156,7 @@ static void badge(UITableView *table, UITableViewCell *cell) {
     if (!SGDupWarnActive()) { sg_mark(countLabel, base, sg_execNote.length ? [@" ?曲" stringByAppendingString:sg_execNote] : @" ?曲"); return; }
     NSString *approx = sg_guessed ? @"≈" : @"";
     if (!uri) {
-        // ?登録c/d/j: registry empty, with the sniff pipeline's counters; ?照合c/d/j: registered
-        // playlists exist but this row matches none.
-        NSString *stage = SGDupWarnRegistryCount() ? @" ?照合" : @" ?登録";
-        NSString *pipe = [NSString stringWithFormat:@"c%lu/d%lu/j%lu", (unsigned long)sg_sniffCalls, (unsigned long)sg_sniffDone, (unsigned long)sg_jsonSeen];
-        sg_mark(countLabel, base, [[stage stringByAppendingString:pipe] stringByAppendingString:approx]);
+        sg_mark(countLabel, base, [@" ?モデル" stringByAppendingString:approx]);
         return;
     }
     SGDupState state = SGDupWarnState(uri);
@@ -149,8 +171,10 @@ static void (*sg_origWillDisplay)(id, SEL, UITableView *, UITableViewCell *, NSI
 static void sg_willDisplay(id self, SEL _cmd, UITableView *table, UITableViewCell *cell, NSIndexPath *path) {
     sg_origWillDisplay(self, _cmd, table, cell, path);
     sg_table = table;
+    @try { noteModel(self, "viewModel"); }
+    @catch (__unused NSException *error) {}
     @try { badge(table, cell); }
-    @catch (__unused id error) {}
+    @catch (__unused NSException *error) {}
 }
 
 // The track the sheet is for is the action's `url`: a spotify:track: URI or a link holding one.
@@ -174,8 +198,10 @@ static void sg_execute(id self, SEL _cmd, id argument) {
         Ivar ivar = class_getInstanceVariable([self class], "url");
         if (!ivar) {
             sg_execNote = @":ivar";
+        } else if (!ivar_getTypeEncoding(ivar) || ivar_getTypeEncoding(ivar)[0] != '@' || ivar_getTypeEncoding(ivar)[1] == '?') {
+            sg_execNote = @":type";
         } else {
-            id value = object_getIvar(self, ivar);
+            id value = typedObjectIvar(self, ivar);
             NSString *uri = trackURIOf(value);
             if (uri) {
                 sg_execNote = nil;
@@ -196,6 +222,10 @@ static void sg_execute(id self, SEL _cmd, id argument) {
 static void (*sg_origViewDidLoad)(id, SEL);
 static void sg_viewDidLoad(id self, SEL _cmd) {
     sg_origViewDidLoad(self, _cmd);
+    @try {
+        noteModel(self, "viewBinder");
+        noteModel(typedObjectIvar(self, modelIvar(self, "viewBinder")), "renderedModel");
+    } @catch (__unused NSException *error) {}
     SGDupWarnSheetOpened();
     sg_guessed = NO;
     // The sheet also opens without the Add to playlist action (the player's save button). With no
@@ -212,65 +242,6 @@ static void sg_viewDidLoad(id self, SEL _cmd) {
     });
 }
 
-// Spotify's own answers, through the same delegates AdBlock reads them by. Complete JSON bodies are
-// scanned for playlist entries; the registry keeps what rows later match by name and count.
-static void (*sg_origLoaderData)(id, SEL, NSURLSession *, NSURLSessionDataTask *, NSData *);
-static void (*sg_origHTTPData)(id, SEL, NSURLSession *, NSURLSessionDataTask *, NSData *);
-static void (*sg_origLoaderDone)(id, SEL, NSURLSession *, NSURLSessionTask *, NSError *);
-static void (*sg_origHTTPDone)(id, SEL, NSURLSession *, NSURLSessionTask *, NSError *);
-
-static void sniff(NSURLSessionTask *task, NSData *data) {
-    if (![task.currentRequest.URL.host containsString:@"spotify"]) return;
-    sg_sniffCalls++;
-    NSMutableData *buffer = objc_getAssociatedObject(task, &kSniffKey);
-    if (!buffer) {
-        buffer = [NSMutableData new];
-        objc_setAssociatedObject(task, &kSniffKey, buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (data.length && buffer.length <= 16 * 1024 * 1024) [buffer appendData:data];
-}
-
-static void sniffEnd(NSURLSessionTask *task, NSError *error) {
-    NSData *buffer = objc_getAssociatedObject(task, &kSniffKey);
-    if (buffer) { objc_setAssociatedObject(task, &kSniffKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); sg_sniffDone++; }
-    if (error || buffer.length < 100) return;
-    NSURL *source = task.currentRequest.URL;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        id json = [NSJSONSerialization JSONObjectWithData:buffer options:0 error:nil];
-        if (!json) return;
-        sg_jsonSeen++;
-        NSUInteger left = 300000, spotify = 0, playlist = 0, maxDepth = 0;
-        countStrings(json, 0, &left, &spotify, &playlist, &maxDepth);
-        NSString *keys = @"";
-        if ([json isKindOfClass:NSDictionary.class]) {
-            NSArray *all = ((NSDictionary *)json).allKeys;
-            keys = [[all subarrayWithRange:NSMakeRange(0, MIN(8, all.count))] componentsJoinedByString:@","];
-        }
-        if (!sg_jsonNotes) sg_jsonNotes = [NSMutableArray array];
-        [sg_jsonNotes addObject:[NSString stringWithFormat:@"%@%@ keys=[%@] spotify=%lu playlists=%lu depth=%lu",
-                                 source.host, source.path, keys, (unsigned long)spotify, (unsigned long)playlist, (unsigned long)maxDepth]];
-        while (sg_jsonNotes.count > 5) [sg_jsonNotes removeObjectAtIndex:0];
-        SGDupWarnRegisterJSON(json, source);
-    });
-}
-
-static void sg_loaderData(id self, SEL _cmd, NSURLSession *session, NSURLSessionDataTask *task, NSData *data) {
-    sg_origLoaderData(self, _cmd, session, task, data);
-    sniff(task, data);
-}
-static void sg_httpData(id self, SEL _cmd, NSURLSession *session, NSURLSessionDataTask *task, NSData *data) {
-    sg_origHTTPData(self, _cmd, session, task, data);
-    sniff(task, data);
-}
-static void sg_loaderDone(id self, SEL _cmd, NSURLSession *session, NSURLSessionTask *task, NSError *error) {
-    sniffEnd(task, error);
-    sg_origLoaderDone(self, _cmd, session, task, error);
-}
-static void sg_httpDone(id self, SEL _cmd, NSURLSession *session, NSURLSessionTask *task, NSError *error) {
-    sniffEnd(task, error);
-    sg_origHTTPDone(self, _cmd, session, task, error);
-}
-
 static void hook(NSString *className, SEL selector, IMP replacement, IMP *original) {
     Class cls = NSClassFromString(className);
     Method method = cls ? class_getInstanceMethod(cls, selector) : nil;
@@ -279,6 +250,7 @@ static void hook(NSString *className, SEL selector, IMP replacement, IMP *origin
 }
 
 %ctor {
+    sg_playlistURIRe = [NSRegularExpression regularExpressionWithPattern:@"^spotify:(?:user:[^:]+:)?playlist:[0-9A-Za-z]{22}\\z" options:0 error:nil];
     sg_countRe = [NSRegularExpression regularExpressionWithPattern:@"^[0-9０-９.,]+ ?(曲|songs?|tracks?)$" options:NSRegularExpressionCaseInsensitive error:nil];
     SGRequireClasses(@[@"PlaylistCuration_AddToPlaylistImpl.ATPAddToPlaylistAction",
                        @"PlaylistCuration_AddToPlaylistImpl.ATPTableBinder",
@@ -286,10 +258,6 @@ static void hook(NSString *className, SEL selector, IMP replacement, IMP *origin
     hook(@"PlaylistCuration_AddToPlaylistImpl.ATPAddToPlaylistAction", @selector(execute:), (IMP)sg_execute, (IMP *)&sg_origExecute);
     hook(@"PlaylistCuration_AddToPlaylistImpl.ATPTableBinder", @selector(tableView:willDisplayCell:forRowAtIndexPath:), (IMP)sg_willDisplay, (IMP *)&sg_origWillDisplay);
     hook(@"PlaylistCuration_AddToPlaylistImpl.ATPViewController", @selector(viewDidLoad), (IMP)sg_viewDidLoad, (IMP *)&sg_origViewDidLoad);
-    hook(@"SPTDataLoaderService", @selector(URLSession:dataTask:didReceiveData:), (IMP)sg_loaderData, (IMP *)&sg_origLoaderData);
-    hook(@"SPTDataLoaderService", @selector(URLSession:task:didCompleteWithError:), (IMP)sg_loaderDone, (IMP *)&sg_origLoaderDone);
-    hook(@"_TtC26Connectivity_HttpClientKit20HttpClientURLSession", @selector(URLSession:dataTask:didReceiveData:), (IMP)sg_httpData, (IMP *)&sg_origHTTPData);
-    hook(@"_TtC26Connectivity_HttpClientKit20HttpClientURLSession", @selector(URLSession:task:didCompleteWithError:), (IMP)sg_httpDone, (IMP *)&sg_origHTTPDone);
     [NSNotificationCenter.defaultCenter addObserverForName:SGDupWarnCheckedNotification object:nil queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *note) {
         NSString *uri = [note.object isKindOfClass:NSString.class] ? note.object : nil;
