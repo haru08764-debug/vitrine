@@ -40,9 +40,27 @@ jobs:
           python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
 
       - name: Download IPA
+        env:
+          IPA_URL: ${{ inputs.ipa_url }}
         run: |
+          python3 - <<'PY'
+          import os
+          from urllib.parse import urlsplit
+
+          url = os.environ['IPA_URL']
+          try:
+              parsed = urlsplit(url)
+              valid = (parsed.scheme == 'https' and bool(parsed.hostname)
+                       and parsed.username is None and parsed.password is None
+                       and not parsed.fragment and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url)
+                       and (parsed.port is None or parsed.port == 443))
+          except ValueError:
+              valid = False
+          if not valid:
+              raise SystemExit('::error::IPA URL must be an HTTPS download link without credentials')
+          PY
           mkdir -p ipa
-          curl -fsSL "${{ inputs.ipa_url }}" -o ipa/spotify.ipa
+          curl --fail --silent --show-error --location --max-redirs 5 --proto '=https' --proto-redir '=https' --globoff -o ipa/spotify.ipa -- "$IPA_URL"
           case "$(file --mime-type -b ipa/spotify.ipa)" in application/zip|application/x-ios-app) ;; *) echo "::error::Not an IPA"; exit 1 ;; esac
 
       - run: make release
