@@ -1,5 +1,40 @@
 # Changelog
 
+## [1.0.0-beta.17](https://github.com/haru08764-debug/vitrine/compare/v1.0.0-beta.16...v1.0.0-beta.17) (2026-12-12)
+
+
+### Features
+
+* cover accent color and notification declarations ([681157f](https://github.com/haru08764-debug/vitrine/commit/681157f9ab9cdfd39925ca316f7cc6e28fc4fb2b))
+* duplicate song warning on the add-to-playlist sheet (experimental) [1/3] ([0765a86](https://github.com/haru08764-debug/vitrine/commit/0765a86b7851eb25a14279396b3ea8ba8d2fa8f3))
+* duplicate song warning on the add-to-playlist sheet (experimental) [1/3] ([2c1b6e8](https://github.com/haru08764-debug/vitrine/commit/2c1b6e823aa2875c850e1a5011790fa1a49a92a2))
+* duplicate song warning on the add-to-playlist sheet (experimental) [2/3] ([b8be895](https://github.com/haru08764-debug/vitrine/commit/b8be895f45f89d70e18b002f2f04331c03f7fec6))
+* duplicate song warning on the add-to-playlist sheet (experimental) [2/3] ([53b13c8](https://github.com/haru08764-debug/vitrine/commit/53b13c86f143d61a22c183a5e040532451e8bdf3))
+* duplicate song warning on the add-to-playlist sheet (experimental) [3/3] ([9dceb66](https://github.com/haru08764-debug/vitrine/commit/9dceb66589cf7d31502c03b6bbbb2a50dc955dd1))
+* duplicate song warning on the add-to-playlist sheet (experimental) [3/3] ([1132672](https://github.com/haru08764-debug/vitrine/commit/1132672e482b40d09d5b6ecf15d6d858d50af51d))
+* follow the cover is a switch that is on until switched off ([092049d](https://github.com/haru08764-debug/vitrine/commit/092049d4a02dc455dc646342d18ba242b5e4560f))
+* follow the cover is on by default and tells the landscape screen ([4483859](https://github.com/haru08764-debug/vitrine/commit/4483859620610dc73bbf1bbab881e07c9e57c508))
+* Japanese settings (mod page) ([84090d4](https://github.com/haru08764-debug/vitrine/commit/84090d46c4356ebc0a5f320d89b82ccd2e9fbde1))
+* Japanese settings (page style) ([b7fb386](https://github.com/haru08764-debug/vitrine/commit/b7fb386ebc18097decb398d9cbf2276e23863016))
+* Japanese settings table ([249603c](https://github.com/haru08764-debug/vitrine/commit/249603c7da7f6739fe6933d121a483dbd3dd8306))
+* keyless Google Translate provider and a translation line cache ([fc3839e](https://github.com/haru08764-debug/vitrine/commit/fc3839e1caceebb9e960ec154692f1178c5e5941))
+* lyrics font, large lyrics and landscape blur settings ([f586001](https://github.com/haru08764-debug/vitrine/commit/f5860010be70984162b627e18c736a53aca18bb9))
+* lyrics font, large lyrics and landscape blur settings (declarations) ([dc3feb6](https://github.com/haru08764-debug/vitrine/commit/dc3feb66679083602d5e8d35b6c5e66150eb7eec))
+* lyrics page rows for font, large lyrics and blurred background ([13ac80f](https://github.com/haru08764-debug/vitrine/commit/13ac80fd42ea6e97fab18193c8fa44abed055d3a))
+* the landscape cover dissolves into the lines' side ([ce43930](https://github.com/haru08764-debug/vitrine/commit/ce43930f5af12f907620aff26cf5f9deff030ae4))
+* the landscape cover plays the track's moving artwork ([03ff1b8](https://github.com/haru08764-debug/vitrine/commit/03ff1b8bd4631e3d883120421379c1c54b65e086))
+* the landscape screen follows the cover color, blurs its background on request, changes tracks smoothly and seeks from the bar ([72e2de4](https://github.com/haru08764-debug/vitrine/commit/72e2de4b727cb7c26a74f0fc43143f58633176c1))
+* the lyrics take the chosen font and large size ([42cbb41](https://github.com/haru08764-debug/vitrine/commit/42cbb41b54a5762bd5b08a3b39f588bbe4f89bbf))
+
+
+### Fixes
+
+* follow the cover is off until switched on again ([71b62d1](https://github.com/haru08764-debug/vitrine/commit/71b62d1da06a275b4ef49cf4588fd99f8ac0e39a))
+* follow the cover row is an option again, off until switched on ([eb1625e](https://github.com/haru08764-debug/vitrine/commit/eb1625e7a18e4779d92f86f619a076f75ec95199))
+* restrict authenticated playlist requests to the expected origin ([be631df](https://github.com/haru08764-debug/vitrine/commit/be631dffe582d59ab526265235313ebd0d6ad417))
+* the clock format string is an NSString literal ([275f803](https://github.com/haru08764-debug/vitrine/commit/275f803b1be74409f35c18089a1739a9d335690a))
+* the cover paint leaves glyph buttons alone, so the lyrics button keeps its state ([0c3ed85](https://github.com/haru08764-debug/vitrine/commit/0c3ed858217418bf41cc065586473e5646ba03a5))
+
 ## [1.0.0-beta.16](https://github.com/haru08764-debug/vitrine/compare/v1.0.0-beta.15...v1.0.0-beta.16) (2026-12-02)
 
 
