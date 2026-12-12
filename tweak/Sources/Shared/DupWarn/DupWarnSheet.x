@@ -29,6 +29,9 @@ static void sg_mark(UILabel *label, NSString *base, NSString *suffix) {
 // :<class>), and whether the track in use is a guess from the player (≈ on the markers).
 static NSString *sg_execNote;
 static BOOL sg_guessed;
+// Experimental sniff diagnostics: delegate calls seen, tasks completed, JSON answers parsed. The
+// ?登録 marker carries them as c/d/j so a stalled registry says where the pipeline stopped.
+static NSUInteger sg_sniffCalls, sg_sniffDone, sg_jsonSeen;
 
 // The row is an Encore ListRow: its subtitle label is the count ("923曲"), its title the playlist's
 // name, and the row's accessibility label holds both ("mi. 923曲"). The labels' known
@@ -100,7 +103,14 @@ static void badge(UITableView *table, UITableViewCell *cell) {
     objc_setAssociatedObject(cell, &kURIKey, uri, OBJC_ASSOCIATION_COPY_NONATOMIC);
     if (!SGDupWarnActive()) { sg_mark(countLabel, base, sg_execNote.length ? [@" ?曲" stringByAppendingString:sg_execNote] : @" ?曲"); return; }
     NSString *approx = sg_guessed ? @"≈" : @"";
-    if (!uri) { sg_mark(countLabel, base, [(SGDupWarnRegistryCount() ? @" ?照合" : @" ?登録") stringByAppendingString:approx]); return; }
+    if (!uri) {
+        // ?登録c/d/j: registry empty, with the sniff pipeline's counters; ?照合c/d/j: registered
+        // playlists exist but this row matches none.
+        NSString *stage = SGDupWarnRegistryCount() ? @" ?照合" : @" ?登録";
+        NSString *pipe = [NSString stringWithFormat:@"c%lu/d%lu/j%lu", (unsigned long)sg_sniffCalls, (unsigned long)sg_sniffDone, (unsigned long)sg_jsonSeen];
+        sg_mark(countLabel, base, [[stage stringByAppendingString:pipe] stringByAppendingString:approx]);
+        return;
+    }
     SGDupState state = SGDupWarnState(uri);
     if (state == SGDupUnknown) { SGDupWarnCheck(uri); sg_mark(countLabel, base, [@" ?確認" stringByAppendingString:approx]); return; }
     if (state == SGDupFound) {
@@ -185,6 +195,7 @@ static void (*sg_origHTTPDone)(id, SEL, NSURLSession *, NSURLSessionTask *, NSEr
 
 static void sniff(NSURLSessionTask *task, NSData *data) {
     if (![task.currentRequest.URL.host containsString:@"spotify"]) return;
+    sg_sniffCalls++;
     NSMutableData *buffer = objc_getAssociatedObject(task, &kSniffKey);
     if (!buffer) {
         buffer = [NSMutableData new];
@@ -195,12 +206,12 @@ static void sniff(NSURLSessionTask *task, NSData *data) {
 
 static void sniffEnd(NSURLSessionTask *task, NSError *error) {
     NSData *buffer = objc_getAssociatedObject(task, &kSniffKey);
-    if (buffer) objc_setAssociatedObject(task, &kSniffKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (buffer) { objc_setAssociatedObject(task, &kSniffKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); sg_sniffDone++; }
     if (error || buffer.length < 100) return;
     NSURL *source = task.currentRequest.URL;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         id json = [NSJSONSerialization JSONObjectWithData:buffer options:0 error:nil];
-        if (json) SGDupWarnRegisterJSON(json, source);
+        if (json) { sg_jsonSeen++; SGDupWarnRegisterJSON(json, source); }
     });
 }
 
