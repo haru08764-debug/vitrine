@@ -148,6 +148,15 @@ void SGDupWarnRegisterJSON(id json, NSURL *source) {
     }
 }
 
+// How many playlists the registry holds, for the experimental no-badge marker.
+NSUInteger SGDupWarnRegistryCount(void) {
+    @synchronized (sg_byName) {
+        NSUInteger total = 0;
+        for (NSArray *list in sg_byName.allValues) total += list.count;
+        return total;
+    }
+}
+
 NSString *SGDupWarnPlaylistURI(NSString *name, NSNumber *count) {
     if (![name isKindOfClass:NSString.class] || !name.length) return nil;
     @synchronized (sg_byName) {
