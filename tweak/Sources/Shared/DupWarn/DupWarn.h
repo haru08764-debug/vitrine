@@ -34,5 +34,5 @@ SGDupState SGDupWarnState(NSString *playlistURI);
 void SGDupWarnCheck(NSString *playlistURI);
 // Posted on the main queue when a playlist's state settles; object is the playlist URI.
 extern NSNotificationName const SGDupWarnCheckedNotification;
-// Experimental: the last few sniffed JSON answers, summarized one per line (read by SGPasteDump).
+// Experimental: schema-only diagnostics for the sheet models (read by SGPasteDump).
 NSString *SGDupWarnDebugNotes(void);
