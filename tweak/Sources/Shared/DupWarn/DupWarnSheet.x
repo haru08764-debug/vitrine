@@ -11,24 +11,56 @@ static char kBaseKey, kColorKey, kURIKey, kSniffKey;
 static __weak UITableView *sg_table;
 static NSRegularExpression *sg_countRe;
 
-// The row's count label says "410曲" (or "410 songs"); everything else that is a label is a candidate
-// for the playlist's name, the longest of which it is.
+// The row is an Encore ListRow: its subtitle label is the count ("923曲"), its title the playlist's
+// name, and the row's accessibility label holds both ("mi. 923曲"). The labels' known
+// accessibilityIdentifiers find them; the plain label walk is only a fallback and skips hidden
+// views, because a hidden "ビデオ" tag label otherwise wins the longest-label guess.
+static BOOL sg_within(UIView *v, NSString *identifier) {
+    for (UIView *u = v.superview; u; u = u.superview) {
+        if ([u.accessibilityIdentifier isEqualToString:identifier]) return YES;
+    }
+    return NO;
+}
+
+static BOOL sg_visible(UIView *v) {
+    for (UIView *u = v; u; u = u.superview) {
+        if (u.hidden || u.alpha < 0.01) return NO;
+    }
+    return YES;
+}
+
 static void badge(UITableView *table, UITableViewCell *cell) {
-    __block UILabel *countLabel, *nameLabel;
+    __block UILabel *countLabel, *nameLabel, *fallbackCount, *fallbackName;
+    __block NSString *rowLabel;
     __block NSUInteger longest = 0;
     SGForEachView(cell.contentView, ^(UIView *v) {
+        if (!rowLabel && [v.accessibilityIdentifier isEqualToString:@"Playlist.Row.AddToPlaylist"]) rowLabel = v.accessibilityLabel;
         if (![v isKindOfClass:UILabel.class]) return;
         UILabel *label = (UILabel *)v;
+        NSString *identifier = label.accessibilityIdentifier;
+        if ([identifier isEqualToString:@"EncoreConsumerMobile.View.Granular.Subtitle"] ||
+            [identifier isEqualToString:@"EncoreConsumerMobile.View.Granular.Subtitle-internal"] ||
+            sg_within(label, @"EncoreConsumerMobile.View.Granular.Subtitle")) { countLabel = label; return; }
+        if (sg_within(label, @"EncoreConsumerMobile.View.Granular.Title")) { nameLabel = label; return; }
+        if (!sg_visible(label)) return;
         NSString *text = [label.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (!text.length) return;
         if ([sg_countRe firstMatchInString:text options:0 range:NSMakeRange(0, text.length)]) {
-            if (!countLabel || label.font.pointSize < countLabel.font.pointSize) countLabel = label;
+            if (!fallbackCount || label.font.pointSize < fallbackCount.font.pointSize) fallbackCount = label;
         } else if (text.length > longest) {
             longest = text.length;
-            nameLabel = label;
+            fallbackName = label;
         }
     });
-    if (!countLabel || !nameLabel) return;
+    if (!countLabel) countLabel = fallbackCount;
+    if (!nameLabel) nameLabel = fallbackName;
+    if (!countLabel) return;
+    NSString *name = nameLabel.text;
+    if (!name.length && rowLabel.length && countLabel.text.length && [rowLabel hasSuffix:countLabel.text]) {
+        name = [rowLabel substringToIndex:rowLabel.length - countLabel.text.length];
+        name = [name stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" .・、 "]];
+    }
+    if (!name.length) return;
     NSString *base = objc_getAssociatedObject(countLabel, &kBaseKey);
     NSString *current = countLabel.text ?: @"";
     if (base && [current isEqualToString:[base stringByAppendingString:kSuffix]]) {
@@ -44,7 +76,7 @@ static void badge(UITableView *table, UITableViewCell *cell) {
 
     NSString *digits = [base stringByReplacingOccurrencesOfString:@"[^0-9]" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, base.length)];
     NSNumber *count = digits.length ? @(digits.integerValue) : nil;
-    NSString *uri = SGDupWarnPlaylistURI(nameLabel.text, count);
+    NSString *uri = SGDupWarnPlaylistURI(name, count);
     objc_setAssociatedObject(cell, &kURIKey, uri, OBJC_ASSOCIATION_COPY_NONATOMIC);
     if (!uri || !SGDupWarnActive()) return;
     SGDupState state = SGDupWarnState(uri);
