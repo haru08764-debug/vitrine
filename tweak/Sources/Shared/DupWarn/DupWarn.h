@@ -25,6 +25,8 @@ BOOL SGDupWarnActive(void);
 void SGDupWarnRegisterJSON(id json, NSURL *source);
 // The playlist URI for a row's name and count, when the registry names one.
 NSString *SGDupWarnPlaylistURI(NSString *name, NSNumber *count);
+// How many playlists the registry holds (experimental diagnostics).
+NSUInteger SGDupWarnRegistryCount(void);
 
 // The settled state of a playlist for the current track; SGDupUnknown until SGDupWarnCheck ends.
 SGDupState SGDupWarnState(NSString *playlistURI);
