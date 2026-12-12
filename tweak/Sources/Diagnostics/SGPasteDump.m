@@ -3,6 +3,9 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
+// DupWarnSheet's experimental sniff notes; lives in the same binary.
+extern NSString *SGDupWarnDebugNotes(void);
+
 static BOOL sgpd_hit(const char *name) {
     static const char *k[] = {"ATPMainView", "ATPTableView", "ATPViewController", "ATPContainerViewController", "ATPViewControllerWrapper", "ATPPlaceholderCell", "ATPDoneButtonView", "ATPEditClipView"};
     for (unsigned i = 0; i < sizeof(k) / sizeof(k[0]); i++) if (strstr(name, k[i])) return YES;
@@ -81,7 +84,7 @@ static NSUInteger sgpd_pendingLen;
 
 static void sgpd_write(NSString *tree) {
     if (!sgpd_dumps) sgpd_dumps = [NSMutableArray array];
-    NSString *dump = [NSString stringWithFormat:@"VITRINE SHEET DUMP %@\n%@%@", NSDate.date, tree, sgpd_classes()];
+    NSString *dump = [NSString stringWithFormat:@"VITRINE SHEET DUMP %@\n%@%@\nDUPWARN\n%@\n", NSDate.date, tree, sgpd_classes(), SGDupWarnDebugNotes()];
     [sgpd_dumps addObject:dump];
     while (sgpd_dumps.count > 3) [sgpd_dumps removeObjectAtIndex:0];
     UIPasteboard.generalPasteboard.string = [sgpd_dumps componentsJoinedByString:@"\n\n=================== NEXT DUMP ===================\n\n"];
