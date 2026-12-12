@@ -99,15 +99,26 @@ BOOL SGDupWarnActive(void) {
 
 #pragma mark - registry of names
 
+// A playlist URI as written in any JSON answer: today's spotify:playlist:<id> or the old
+// spotify:user:<user>:playlist:<id>, normalized to the short form context-resolve takes.
+static NSString *playlistURIOf(NSString *value) {
+    if (![value isKindOfClass:NSString.class]) return nil;
+    if ([value rangeOfString:@"^spotify:playlist:[0-9A-Za-z]{22}$" options:NSRegularExpressionSearch].location != NSNotFound) return value;
+    if ([value rangeOfString:@"^spotify:user:[^:]+:playlist:[0-9A-Za-z]{22}$" options:NSRegularExpressionSearch].location != NSNotFound) {
+        return [@"spotify:playlist:" stringByAppendingString:[value substringFromIndex:value.length - 22]];
+    }
+    return nil;
+}
+
 static void walkJSON(id node, NSUInteger depth, NSUInteger *left, NSUInteger *added) {
-    if (!*left || depth > 14) return;
+    if (!*left || depth > 40) return;
     (*left)--;
     if ([node isKindOfClass:NSDictionary.class]) {
         NSDictionary *d = node;
         NSString *uri;
         for (id value in d.allValues) {
-            if ([value isKindOfClass:NSString.class] &&
-                [value rangeOfString:@"^spotify:playlist:[0-9A-Za-z]{22}$" options:NSRegularExpressionSearch].location != NSNotFound) { uri = value; break; }
+            NSString *found = [value isKindOfClass:NSString.class] ? playlistURIOf(value) : nil;
+            if (found) { uri = found; break; }
         }
         if (uri) {
             NSString *name = [d[@"name"] isKindOfClass:NSString.class] ? d[@"name"] : ([d[@"title"] isKindOfClass:NSString.class] ? d[@"title"] : nil);
@@ -135,7 +146,7 @@ static void walkJSON(id node, NSUInteger depth, NSUInteger *left, NSUInteger *ad
 
 void SGDupWarnRegisterJSON(id json, NSURL *source) {
     @synchronized (sg_byName) {
-        NSUInteger left = 30000, added = 0;
+        NSUInteger left = 200000, added = 0;
         walkJSON(json, 0, &left, &added);
         NSString *path = [NSString stringWithFormat:@"%@%@", source.host, source.path];
         if (added && ![sg_seenPaths containsObject:path]) {
