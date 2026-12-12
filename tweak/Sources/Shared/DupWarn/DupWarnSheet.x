@@ -11,6 +11,19 @@ static char kBaseKey, kColorKey, kURIKey, kSniffKey;
 static __weak UITableView *sg_table;
 static NSRegularExpression *sg_countRe;
 
+// The experimental "no badge yet" marker: gray, next to the count, saying which stage the row is
+// stuck at. sg_marked says whether the visible text is base plus one of those markers.
+static BOOL sg_marked(NSString *current, NSString *base) {
+    if (![current hasPrefix:base]) return NO;
+    NSString *rest = [current substringFromIndex:base.length];
+    return [rest hasPrefix:@" ?"] || [rest isEqualToString:kSuffix];
+}
+
+static void sg_mark(UILabel *label, NSString *base, NSString *suffix) {
+    label.text = [base stringByAppendingString:suffix];
+    label.textColor = UIColor.secondaryLabelColor;
+}
+
 // The row is an Encore ListRow: its subtitle label is the count ("923曲"), its title the playlist's
 // name, and the row's accessibility label holds both ("mi. 923曲"). The labels' known
 // accessibilityIdentifiers find them; the plain label walk is only a fallback and skips hidden
@@ -55,15 +68,9 @@ static void badge(UITableView *table, UITableViewCell *cell) {
     if (!countLabel) countLabel = fallbackCount;
     if (!nameLabel) nameLabel = fallbackName;
     if (!countLabel) return;
-    NSString *name = nameLabel.text;
-    if (!name.length && rowLabel.length && countLabel.text.length && [rowLabel hasSuffix:countLabel.text]) {
-        name = [rowLabel substringToIndex:rowLabel.length - countLabel.text.length];
-        name = [name stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" .・、 "]];
-    }
-    if (!name.length) return;
     NSString *base = objc_getAssociatedObject(countLabel, &kBaseKey);
     NSString *current = countLabel.text ?: @"";
-    if (base && [current isEqualToString:[base stringByAppendingString:kSuffix]]) {
+    if (base && ([current isEqualToString:[base stringByAppendingString:kSuffix]] || sg_marked(current, base))) {
         current = base;
     } else {
         base = current;
@@ -73,14 +80,22 @@ static void badge(UITableView *table, UITableViewCell *cell) {
     if (![countLabel.text isEqualToString:base]) countLabel.text = base;
     UIColor *plain = objc_getAssociatedObject(countLabel, &kColorKey);
     if (plain && countLabel.textColor != plain) countLabel.textColor = plain;
+    NSString *name = nameLabel.text;
+    if (!name.length && rowLabel.length && countLabel.text.length && [rowLabel hasSuffix:countLabel.text]) {
+        name = [rowLabel substringToIndex:rowLabel.length - countLabel.text.length];
+        name = [name stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" .・、 "]];
+    }
+    // Experimental: when there is no badge, the row says why (removed in the final build).
+    if (!name.length) { sg_mark(countLabel, base, @" ?名"); return; }
 
     NSString *digits = [base stringByReplacingOccurrencesOfString:@"[^0-9]" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, base.length)];
     NSNumber *count = digits.length ? @(digits.integerValue) : nil;
     NSString *uri = SGDupWarnPlaylistURI(name, count);
     objc_setAssociatedObject(cell, &kURIKey, uri, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    if (!uri || !SGDupWarnActive()) return;
+    if (!SGDupWarnActive()) { sg_mark(countLabel, base, @" ?曲"); return; }
+    if (!uri) { sg_mark(countLabel, base, SGDupWarnRegistryCount() ? @" ?照合" : @" ?登録"); return; }
     SGDupState state = SGDupWarnState(uri);
-    if (state == SGDupUnknown) { SGDupWarnCheck(uri); return; }
+    if (state == SGDupUnknown) { SGDupWarnCheck(uri); sg_mark(countLabel, base, @" ?確認"); return; }
     if (state == SGDupFound) {
         countLabel.text = [base stringByAppendingString:kSuffix];
         countLabel.textColor = UIColor.systemOrangeColor;
