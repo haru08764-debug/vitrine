@@ -14,6 +14,7 @@ static const uint64_t kTrackV4 = 10;
 static const NSUInteger kMetaBatch = 100;
 static const NSUInteger kMaxContents = 5000;
 static const NSTimeInterval kContentsKept = 300;
+static const NSTimeInterval kMissingKept = 120;
 static const NSTimeInterval kRetryAfter = 60;
 
 @interface SGDupTrack : NSObject
@@ -23,10 +24,15 @@ static const NSTimeInterval kRetryAfter = 60;
 @end
 
 static dispatch_queue_t sg_queue;
+// Metadata batches wait on semaphores; they run here so a slow batch never stalls sg_queue's other
+// checks. Serial, so batches stay one at a time.
+static dispatch_queue_t sg_fetchQueue;
 static NSString *sg_added;                 // spotify:track: URI the sheet was opened for
 static NSTimeInterval sg_addedAt, sg_sheetAt;
 static NSCache<NSString *, SGDupTrack *> *sg_tracks;
-static NSMutableSet<NSString *> *sg_missingTracks;          // extended-metadata had no answer
+// extended-metadata had no answer, remembered with a TTL: a refusal or timeout is transient, so the
+// track joins the next check after kMissingKept seconds instead of waiting for a restart.
+static NSMutableDictionary<NSString *, NSDate *> *sg_missingAt;
 static NSMutableDictionary<NSString *, NSArray<NSString *> *> *sg_contents;
 static NSMutableDictionary<NSString *, NSDate *> *sg_contentsAt;
 static NSMutableDictionary<NSString *, NSNumber *> *sg_states;   // playlist URI -> settled SGDupState
@@ -100,7 +106,8 @@ static void walkJSON(id node, NSUInteger depth, NSUInteger *left, NSUInteger *ad
         NSDictionary *d = node;
         NSString *uri;
         for (id value in d.allValues) {
-            if ([value isKindOfClass:NSString.class] && [value hasPrefix:@"spotify:playlist:"] && value.length == 36) { uri = value; break; }
+            if ([value isKindOfClass:NSString.class] &&
+                [value rangeOfString:@"^spotify:playlist:[0-9A-Za-z]{22}$" options:NSRegularExpressionSearch].location != NSNotFound) { uri = value; break; }
         }
         if (uri) {
             NSString *name = [d[@"name"] isKindOfClass:NSString.class] ? d[@"name"] : ([d[@"title"] isKindOfClass:NSString.class] ? d[@"title"] : nil);
@@ -198,7 +205,7 @@ static NSData *metaRequestBody(NSArray<NSString *> *uris) {
     return SGPBSerialize(entities);
 }
 
-// Keeps a SGDupTrack per answered URI in sg_tracks. Runs on sg_queue.
+// Keeps a SGDupTrack per answered URI in sg_tracks. Runs on sg_fetchQueue.
 static void keepReply(NSData *reply) {
     for (SGPBField *arrayField in allOf(SGPBParse(reply), kReplyArrays, 2)) {
         NSArray<SGPBField *> *array = SGPBParse(arrayField.payload);
@@ -229,7 +236,7 @@ static void keepReply(NSData *reply) {
 }
 
 // One batch, one retry on a refusal (the header may have expired; Spotify's next request of its own
-// brings a fresh one). `done` runs on sg_queue with the URIs still missing.
+// brings a fresh one). `done` runs on sg_fetchQueue with the URIs still missing.
 static void fetchMetaBatch(NSArray<NSString *> *uris, BOOL retried, void (^done)(NSArray<NSString *> *missing)) {
     __block NSDictionary<NSString *, NSString *> *headers;
     dispatch_semaphore_t got = dispatch_semaphore_create(0);
@@ -274,12 +281,16 @@ static void fetchMetaBatch(NSArray<NSString *> *uris, BOOL retried, void (^done)
     done(uris);
 }
 
-// The metadata of every URI, batched. `done` runs on sg_queue.
+// The metadata of every URI, batched. Runs on sg_fetchQueue; `done` runs there too.
 static void fetchTracks(NSArray<NSString *> *uris, void (^done)(void)) {
     NSMutableArray<NSString *> *needed = [NSMutableArray array];
-    for (NSString *uri in uris) {
-        if (!validTrackURI(uri) || [sg_missingTracks containsObject:uri] || [sg_tracks objectForKey:uri]) continue;
-        [needed addObject:uri];
+    @synchronized (sg_missingAt) {
+        for (NSString *uri in uris) {
+            NSDate *missed = sg_missingAt[uri];
+            if (missed && -missed.timeIntervalSinceNow >= kMissingKept) { [sg_missingAt removeObjectForKey:uri]; missed = nil; }
+            if (!validTrackURI(uri) || missed || [sg_tracks objectForKey:uri]) continue;
+            [needed addObject:uri];
+        }
     }
     if (!needed.count) { done(); return; }
     __block NSUInteger at = 0;
@@ -290,7 +301,9 @@ static void fetchTracks(NSArray<NSString *> *uris, void (^done)(void)) {
         NSArray<NSString *> *batch = [needed subarrayWithRange:NSMakeRange(at, take)];
         at += take;
         fetchMetaBatch(batch, NO, ^(NSArray<NSString *> *missing) {
-            [sg_missingTracks addObjectsFromArray:missing];
+            @synchronized (sg_missingAt) {
+                for (NSString *uri in missing) sg_missingAt[uri] = NSDate.date;
+            }
             walk();
         });
     };
@@ -300,9 +313,10 @@ static void fetchTracks(NSArray<NSString *> *uris, void (^done)(void)) {
 #pragma mark - playlist contents
 
 // One page of a playlist's context; next_page_url leads to the rest. `done` on sg_queue with the
-// track URIs in order, or nil when a page fails or the answer is not this playlist.
-static void fetchContents(NSString *playlistURI, NSURL *pageURL, NSMutableArray<NSString *> *into, NSUInteger pages, void (^done)(NSArray<NSString *> *)) {
-    if (pages > 12 || into.count > kMaxContents) { done(into); return; }
+// track URIs in order and whether the walk completed: a failed page or the page/track cap means the
+// list is partial, and a partial list is never cached or settled on.
+static void fetchContents(NSString *playlistURI, NSURL *pageURL, NSMutableArray<NSString *> *into, NSUInteger pages, void (^done)(NSArray<NSString *> *, BOOL)) {
+    if (pages > 12 || into.count > kMaxContents) { done(into, NO); return; }
     NSURL *url = pageURL ?: [NSURL URLWithString:[kContextResolve stringByAppendingString:playlistURI]];
     SGSpclientHeaders(^(NSDictionary<NSString *, NSString *> *headers) {
         dispatch_async(sg_queue, ^{
@@ -317,7 +331,7 @@ static void fetchContents(NSString *playlistURI, NSURL *pageURL, NSMutableArray<
                     NSArray *pageList = [context isKindOfClass:NSDictionary.class] && [context[@"pages"] isKindOfClass:NSArray.class] ? context[@"pages"] : nil;
                     if (!pageList.count) {
                         SGLog(@"dupwarn: context-resolve status %ld for %@", (long)status, playlistURI);
-                        done(into.count ? into : nil);
+                        done(into.count ? into : nil, NO);
                         return;
                     }
                     NSString *next;
@@ -330,7 +344,7 @@ static void fetchContents(NSString *playlistURI, NSURL *pageURL, NSMutableArray<
                         id following = page[@"next_page_url"];
                         if ([following isKindOfClass:NSString.class] && [(NSString *)following length]) next = following;
                     }
-                    if (!next) { done(into); return; }
+                    if (!next) { done(into, YES); return; }
                     NSURL *nextURL = [NSURL URLWithString:next relativeToURL:url].absoluteURL;
                     fetchContents(playlistURI, nextURL, into, pages + 1, done);
                 });
@@ -357,31 +371,47 @@ static void runCheck(NSString *playlistURI, NSString *addedURI) {
     NSArray<NSString *> *contents = sg_contents[playlistURI];
     NSDate *at = sg_contentsAt[playlistURI];
     BOOL fresh = contents && at && -at.timeIntervalSinceNow < kContentsKept;
-    void (^withContents)(NSArray<NSString *> *) = ^(NSArray<NSString *> *uris) {
-        if (!uris.count) { settle(playlistURI, SGDupUnknown); return; }
+    void (^withContents)(NSArray<NSString *> *, BOOL) = ^(NSArray<NSString *> *uris, BOOL complete) {
+        if (!complete) { settle(playlistURI, SGDupUnknown); return; }
         sg_contents[playlistURI] = uris;
         sg_contentsAt[playlistURI] = NSDate.date;
-        fetchTracks([uris arrayByAddingObject:addedURI], ^{
-            SGDupTrack *addedTrack = [sg_tracks objectForKey:addedURI];
-            if (!addedTrack) { settle(playlistURI, SGDupUnknown); return; }
-            NSString *wantedName = norm(addedTrack.name), *wantedArtist = norm(addedTrack.artist);
-            SGDupState state = SGDupNone;
-            if (wantedName.length && wantedArtist.length) {
-                for (NSString *uri in uris) {
-                    if ([uri isEqualToString:addedURI]) continue;
-                    SGDupTrack *other = [sg_tracks objectForKey:uri];
-                    if (!other) continue;
-                    if ([norm(other.name) isEqualToString:wantedName] && [norm(other.artist) isEqualToString:wantedArtist]) {
-                        state = SGDupFound;
-                        SGLog(@"dupwarn: %@ also is in %@ as %@ (%@)", addedTrack.name, playlistURI, other.uri, other.album);
-                        break;
+        if (!uris.count) { settle(playlistURI, SGDupNone); return; }
+        dispatch_async(sg_fetchQueue, ^{
+            fetchTracks([uris arrayByAddingObject:addedURI], ^{
+                dispatch_async(sg_queue, ^{
+                    SGDupTrack *addedTrack = [sg_tracks objectForKey:addedURI];
+                    if (!addedTrack) { settle(playlistURI, SGDupUnknown); return; }
+                    NSString *wantedName = norm(addedTrack.name), *wantedArtist = norm(addedTrack.artist);
+                    // Albums compare as-is (lowercased): norm() would call a deluxe edition the same
+                    // album, and a deluxe is another album here.
+                    NSString *wantedAlbum = [addedTrack.album lowercaseString];
+                    SGDupState state = SGDupNone;
+                    if (wantedName.length && wantedArtist.length) {
+                        for (NSString *uri in uris) {
+                            SGDupTrack *other = [sg_tracks objectForKey:uri];
+                            if (!other) continue;
+                            // The very track again: the playlist has it already, no album question.
+                            if ([uri isEqualToString:addedURI]) {
+                                state = SGDupFound;
+                                SGLog(@"dupwarn: %@ already is in %@", addedTrack.name, playlistURI);
+                                break;
+                            }
+                            if (![norm(other.name) isEqualToString:wantedName] || ![norm(other.artist) isEqualToString:wantedArtist]) continue;
+                            // Another track of the same song. Both albums known: only a different one
+                            // warns. An album either side lacks: the other track alone warns, as before.
+                            NSString *otherAlbum = [other.album lowercaseString];
+                            if (wantedAlbum.length && otherAlbum.length && [wantedAlbum isEqualToString:otherAlbum]) continue;
+                            state = SGDupFound;
+                            SGLog(@"dupwarn: %@ also is in %@ as %@ (%@)", addedTrack.name, playlistURI, other.uri, other.album);
+                            break;
+                        }
                     }
-                }
-            }
-            settle(playlistURI, state);
+                    settle(playlistURI, state);
+                });
+            });
         });
     };
-    if (fresh) { withContents(contents); return; }
+    if (fresh) { withContents(contents, YES); return; }
     fetchContents(playlistURI, nil, [NSMutableArray array], 0, withContents);
 }
 
@@ -413,9 +443,10 @@ SGDupState SGDupWarnState(NSString *playlistURI) {
 static void __attribute__((constructor)) loadDupWarnData(void) {
     sg_queue = dispatch_queue_create("sg.dupwarn", DISPATCH_QUEUE_SERIAL);
     sg_addedLock = [NSObject new];
+    sg_fetchQueue = dispatch_queue_create("sg.dupwarn.fetch", DISPATCH_QUEUE_SERIAL);
     sg_tracks = [NSCache new];
     sg_tracks.countLimit = 6000;
-    sg_missingTracks = [NSMutableSet new];
+    sg_missingAt = [NSMutableDictionary new];
     sg_contents = [NSMutableDictionary new];
     sg_contentsAt = [NSMutableDictionary new];
     sg_states = [NSMutableDictionary new];
