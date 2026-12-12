@@ -1,5 +1,5 @@
 // Duplicate song warning on the add-to-playlist sheet: when the track the sheet was opened for
-// already is in a listed playlist under another album (same name and artist, another track), the
+// already is in a listed playlist (the very same track, or the same song from another album), the
 // playlist's row gets a warning by its track count. Experimental.
 //
 // The sheet's rows carry a name and a count but no URI, so the name-to-playlist map is read out of
@@ -9,9 +9,9 @@
 #import <Foundation/Foundation.h>
 
 typedef NS_ENUM(NSInteger, SGDupState) {
-    SGDupUnknown,   // not checked yet, or the check failed
-    SGDupNone,      // no other album's copy of the song is in this playlist
-    SGDupFound,     // the song is in this playlist already, from another album
+    SGDupUnknown,   // not checked yet, or the check failed or only read a partial track list
+    SGDupNone,      // no copy of the song is in this playlist
+    SGDupFound,     // the song is in this playlist already: the same track, or another album's
 };
 
 // The track the sheet was opened for, from the Add to playlist action's URL. Nil or not a track
