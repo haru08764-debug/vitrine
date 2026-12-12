@@ -244,7 +244,7 @@ static void sniffEnd(NSURLSessionTask *task, NSError *error) {
         NSString *keys = @"";
         if ([json isKindOfClass:NSDictionary.class]) {
             NSArray *all = ((NSDictionary *)json).allKeys;
-            keys = [all subarrayWithRange:NSMakeRange(0, MIN(8, all.count))] componentsJoinedByString:@","];
+            keys = [[all subarrayWithRange:NSMakeRange(0, MIN(8, all.count))] componentsJoinedByString:@","];
         }
         if (!sg_jsonNotes) sg_jsonNotes = [NSMutableArray array];
         [sg_jsonNotes addObject:[NSString stringWithFormat:@"%@%@ keys=[%@] spotify=%lu playlists=%lu depth=%lu",
