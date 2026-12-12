@@ -4,6 +4,7 @@
 // MSHookMessageEx stands in for %hook.
 #import "Core/SGCore.h"
 #import <substrate.h>
+#import "Shared/Player/PlayerState.h"
 #import "DupWarn.h"
 
 static NSString *const kSuffix = @" ⚠️重複";
@@ -16,13 +17,18 @@ static NSRegularExpression *sg_countRe;
 static BOOL sg_marked(NSString *current, NSString *base) {
     if (![current hasPrefix:base]) return NO;
     NSString *rest = [current substringFromIndex:base.length];
-    return [rest hasPrefix:@" ?"] || [rest isEqualToString:kSuffix];
+    return [rest hasPrefix:@" ?"] || [rest hasPrefix:@" ⚠️"];
 }
 
 static void sg_mark(UILabel *label, NSString *base, NSString *suffix) {
     label.text = [base stringByAppendingString:suffix];
     label.textColor = UIColor.secondaryLabelColor;
 }
+
+// Experimental handoff diagnostics: why execute: could not hand over a track (:ivar/:nil/:err/
+// :<class>), and whether the track in use is a guess from the player (≈ on the markers).
+static NSString *sg_execNote;
+static BOOL sg_guessed;
 
 // The row is an Encore ListRow: its subtitle label is the count ("923曲"), its title the playlist's
 // name, and the row's accessibility label holds both ("mi. 923曲"). The labels' known
@@ -92,12 +98,13 @@ static void badge(UITableView *table, UITableViewCell *cell) {
     NSNumber *count = digits.length ? @(digits.integerValue) : nil;
     NSString *uri = SGDupWarnPlaylistURI(name, count);
     objc_setAssociatedObject(cell, &kURIKey, uri, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    if (!SGDupWarnActive()) { sg_mark(countLabel, base, @" ?曲"); return; }
-    if (!uri) { sg_mark(countLabel, base, SGDupWarnRegistryCount() ? @" ?照合" : @" ?登録"); return; }
+    if (!SGDupWarnActive()) { sg_mark(countLabel, base, sg_execNote.length ? [@" ?曲" stringByAppendingString:sg_execNote] : @" ?曲"); return; }
+    NSString *approx = sg_guessed ? @"≈" : @"";
+    if (!uri) { sg_mark(countLabel, base, [(SGDupWarnRegistryCount() ? @" ?照合" : @" ?登録") stringByAppendingString:approx]); return; }
     SGDupState state = SGDupWarnState(uri);
-    if (state == SGDupUnknown) { SGDupWarnCheck(uri); sg_mark(countLabel, base, @" ?確認"); return; }
+    if (state == SGDupUnknown) { SGDupWarnCheck(uri); sg_mark(countLabel, base, [@" ?確認" stringByAppendingString:approx]); return; }
     if (state == SGDupFound) {
-        countLabel.text = [base stringByAppendingString:kSuffix];
+        countLabel.text = [[base stringByAppendingString:kSuffix] stringByAppendingString:approx];
         countLabel.textColor = UIColor.systemOrangeColor;
     }
 }
@@ -129,11 +136,24 @@ static void (*sg_origExecute)(id, SEL, id);
 static void sg_execute(id self, SEL _cmd, id argument) {
     @try {
         Ivar ivar = class_getInstanceVariable([self class], "url");
-        NSString *uri = ivar ? trackURIOf(object_getIvar(self, ivar)) : nil;
-        if (uri) SGDupWarnSetTrack(uri);
-        else SGLog(@"dupwarn: add-to-playlist action without a track URL");
+        if (!ivar) {
+            sg_execNote = @":ivar";
+        } else {
+            id value = object_getIvar(self, ivar);
+            NSString *uri = trackURIOf(value);
+            if (uri) {
+                sg_execNote = nil;
+                sg_guessed = NO;
+                SGDupWarnSetTrack(uri);
+            } else {
+                NSString *kind = value ? NSStringFromClass([value class]) : @"nil";
+                if (kind.length > 14) kind = [kind substringToIndex:14];
+                sg_execNote = [@":" stringByAppendingString:kind];
+                SGLog(@"dupwarn: add-to-playlist action without a track URL (%@)", kind);
+            }
+        }
     }
-    @catch (__unused id error) {}
+    @catch (__unused id error) { sg_execNote = @":err"; }
     sg_origExecute(self, _cmd, argument);
 }
 
@@ -141,6 +161,19 @@ static void (*sg_origViewDidLoad)(id, SEL);
 static void sg_viewDidLoad(id self, SEL _cmd) {
     sg_origViewDidLoad(self, _cmd);
     SGDupWarnSheetOpened();
+    sg_guessed = NO;
+    // The sheet also opens without the Add to playlist action (the player's save button). With no
+    // action heard from, the track is guessed from the player; a guessed track shows ≈.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (SGDupWarnActive()) return;
+        NSString *uri = SGURIString(SGPlayerState().track.URI);
+        if (![uri hasPrefix:@"spotify:track:"]) return;
+        sg_guessed = YES;
+        SGDupWarnSetTrack(uri);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            [NSNotificationCenter.defaultCenter postNotificationName:SGDupWarnCheckedNotification object:nil];
+        });
+    });
 }
 
 // Spotify's own answers, through the same delegates AdBlock reads them by. Complete JSON bodies are
