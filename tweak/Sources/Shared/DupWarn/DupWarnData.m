@@ -9,6 +9,35 @@ NSNotificationName const SGDupWarnCheckedNotification = @"SGDupWarnChecked";
 
 static NSString *const kExtendedMetadata = @"https://spclient.wg.spotify.com/extended-metadata/v0/extended-metadata";
 static NSString *const kContextResolve = @"https://spclient.wg.spotify.com/context-resolve/v1/";
+// Only the fixed metadata and context service may receive this request's authentication headers.
+static BOOL spclientOrigin(NSURL *url) {
+    if (!url) return NO;
+    NSURLComponents *parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:YES];
+    return parts && [parts.scheme.lowercaseString isEqualToString:@"https"] &&
+           [parts.host.lowercaseString isEqualToString:@"spclient.wg.spotify.com"] &&
+           (!parts.port || [parts.port isEqualToNumber:@443]) && !parts.user && !parts.password;
+}
+
+@interface SGDupSpclientRedirectGuard : NSObject <NSURLSessionTaskDelegate>
+@end
+@implementation SGDupSpclientRedirectGuard
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
+ completionHandler:(void (^)(NSURLRequest *))completionHandler {
+    completionHandler(spclientOrigin(request.URL) ? request : nil);
+}
+@end
+
+static NSURLSession *spclientReadSession(void) {
+    static NSURLSession *session;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        session = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration
+                                               delegate:[SGDupSpclientRedirectGuard new] delegateQueue:nil];
+    });
+    return session;
+}
+
 // extended_metadata.proto's TRACK_V4, as SGHapticTrack names it.
 static const uint64_t kTrackV4 = 10;
 static const NSUInteger kMetaBatch = 100;
@@ -280,7 +309,7 @@ static void fetchMetaBatch(NSArray<NSString *> *uris, BOOL retried, void (^done)
     dispatch_semaphore_t answered = dispatch_semaphore_create(0);
     __block NSData *data;
     __block NSInteger status = 0;
-    [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *body, NSURLResponse *response, NSError *error) {
+    [[spclientReadSession() dataTaskWithRequest:request completionHandler:^(NSData *body, NSURLResponse *response, NSError *error) {
         data = body;
         status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         dispatch_semaphore_signal(answered);
@@ -338,13 +367,14 @@ static void fetchTracks(NSArray<NSString *> *uris, void (^done)(void)) {
 static void fetchContents(NSString *playlistURI, NSURL *pageURL, NSMutableArray<NSString *> *into, NSUInteger pages, void (^done)(NSArray<NSString *> *, BOOL)) {
     if (pages > 12 || into.count > kMaxContents) { done(into, NO); return; }
     NSURL *url = pageURL ?: [NSURL URLWithString:[kContextResolve stringByAppendingString:playlistURI]];
+    if (!spclientOrigin(url)) { done(into, NO); return; }
     SGSpclientHeaders(^(NSDictionary<NSString *, NSString *> *headers) {
         dispatch_async(sg_queue, ^{
             NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
             request.timeoutInterval = 20;
             request.allHTTPHeaderFields = headers;
             [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
-            [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            [[spclientReadSession() dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
                 dispatch_async(sg_queue, ^{
                     NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
                     id context = status == 200 && data.length && data.length <= 16 * 1024 * 1024 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
@@ -366,6 +396,7 @@ static void fetchContents(NSString *playlistURI, NSURL *pageURL, NSMutableArray<
                     }
                     if (!next) { done(into, YES); return; }
                     NSURL *nextURL = [NSURL URLWithString:next relativeToURL:url].absoluteURL;
+                    if (!spclientOrigin(nextURL)) { done(into, NO); return; }
                     fetchContents(playlistURI, nextURL, into, pages + 1, done);
                 });
             }] resume];
