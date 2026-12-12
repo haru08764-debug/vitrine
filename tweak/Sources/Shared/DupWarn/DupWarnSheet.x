@@ -32,6 +32,32 @@ static BOOL sg_guessed;
 // Experimental sniff diagnostics: delegate calls seen, tasks completed, JSON answers parsed. The
 // ?登録 marker carries them as c/d/j so a stalled registry says where the pipeline stopped.
 static NSUInteger sg_sniffCalls, sg_sniffDone, sg_jsonSeen;
+// Experimental: the last few parsed JSON answers, one line each, read by SGPasteDump's DUPWARN
+// section: which URL, its top keys, and how many playlist-ish strings it held.
+static NSMutableArray<NSString *> *sg_jsonNotes;
+
+static void countStrings(id node, NSUInteger depth, NSUInteger *left, NSUInteger *spotify, NSUInteger *playlist, NSUInteger *maxDepth) {
+    if (!*left || depth > 60) return;
+    (*left)--;
+    if (depth > *maxDepth) *maxDepth = depth;
+    if ([node isKindOfClass:NSString.class]) {
+        NSString *s = node;
+        if (![s hasPrefix:@"spotify:"]) return;
+        (*spotify)++;
+        if ([s hasPrefix:@"spotify:playlist:"] ||
+            [s rangeOfString:@"^spotify:user:[^:]+:playlist:" options:NSRegularExpressionSearch].location != NSNotFound) (*playlist)++;
+        return;
+    }
+    if ([node isKindOfClass:NSDictionary.class]) {
+        for (id v in [node allValues]) countStrings(v, depth + 1, left, spotify, playlist, maxDepth);
+    } else if ([node isKindOfClass:NSArray.class]) {
+        for (id v in node) countStrings(v, depth + 1, left, spotify, playlist, maxDepth);
+    }
+}
+
+NSString *SGDupWarnDebugNotes(void) {
+    return sg_jsonNotes.count ? [sg_jsonNotes componentsJoinedByString:@"\n"] : @"(no JSON answers parsed yet)";
+}
 
 // The row is an Encore ListRow: its subtitle label is the count ("923曲"), its title the playlist's
 // name, and the row's accessibility label holds both ("mi. 923曲"). The labels' known
@@ -211,7 +237,20 @@ static void sniffEnd(NSURLSessionTask *task, NSError *error) {
     NSURL *source = task.currentRequest.URL;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         id json = [NSJSONSerialization JSONObjectWithData:buffer options:0 error:nil];
-        if (json) { sg_jsonSeen++; SGDupWarnRegisterJSON(json, source); }
+        if (!json) return;
+        sg_jsonSeen++;
+        NSUInteger left = 300000, spotify = 0, playlist = 0, maxDepth = 0;
+        countStrings(json, 0, &left, &spotify, &playlist, &maxDepth);
+        NSString *keys = @"";
+        if ([json isKindOfClass:NSDictionary.class]) {
+            NSArray *all = ((NSDictionary *)json).allKeys;
+            keys = [all subarrayWithRange:NSMakeRange(0, MIN(8, all.count))] componentsJoinedByString:@","];
+        }
+        if (!sg_jsonNotes) sg_jsonNotes = [NSMutableArray array];
+        [sg_jsonNotes addObject:[NSString stringWithFormat:@"%@%@ keys=[%@] spotify=%lu playlists=%lu depth=%lu",
+                                 source.host, source.path, keys, (unsigned long)spotify, (unsigned long)playlist, (unsigned long)maxDepth]];
+        while (sg_jsonNotes.count > 5) [sg_jsonNotes removeObjectAtIndex:0];
+        SGDupWarnRegisterJSON(json, source);
     });
 }
 
