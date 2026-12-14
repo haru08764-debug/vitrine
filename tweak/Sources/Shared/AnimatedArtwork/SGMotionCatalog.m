@@ -317,10 +317,6 @@ static void searchIn(NSString *storefront, NSString *type, NSString *term, NSStr
     askCatalog(address, [NSString stringWithFormat:@"results/%@/data", type], renew, done);
 }
 
-static void search(NSString *type, NSString *term, NSString *extend, BOOL renew, void (^done)(NSArray *found, BOOL answered)) {
-    searchIn(@"us", type, term, extend, renew, done);
-}
-
 // Runs `look` once per key and launch. `look` calls `answer` exactly once; `keep` is NO for a failure
 // worth asking again.
 static void lookUp(NSString *key, void (^done)(id value), void (^look)(void (^answer)(id value, BOOL keep))) {
@@ -455,6 +451,34 @@ static NSURL *logoURL(id logo, CGFloat pixels) {
     return [NSURL URLWithString:filled];
 }
 
+// Japanese display names can differ from the US catalog's romanized names. Try Japan
+// for names with kana, even if the phone region is set elsewhere. Do not guess aliases.
+static BOOL artistNameHasKana(NSString *name) {
+    return [name rangeOfString:@"[\\p{Hiragana}\\p{Katakana}]" options:NSRegularExpressionSearch].location != NSNotFound;
+}
+
+static NSURL *matchingArtistLogo(NSArray *results, NSString *artistKey, CGFloat pixels) {
+    for (id result in results) {
+        id attributes = dig(result, @"attributes");
+        if (![SGMotionNameKey(dig(attributes, @"name")) isEqualToString:artistKey]) continue;
+        // Preserve selection of the first exact name. A later namesake is not a safe substitute.
+        return logoURL(dig(attributes, @"editorialArtwork/musicContentColorLogoTrimmed"), pixels);
+    }
+    return nil;
+}
+
+static void findArtistLogo(NSString *artist, NSString *artistKey, CGFloat pixels, NSString *storefront,
+                           NSString *fallback, void (^done)(NSURL *url, BOOL answered)) {
+    searchIn(storefront, @"artists", artist, @"editorialArtwork", YES, ^(NSArray *found, BOOL answered) {
+        NSURL *url = answered ? matchingArtistLogo(found, artistKey, pixels) : nil;
+        if (answered && !url && fallback.length) {
+            findArtistLogo(artist, artistKey, pixels, fallback, nil, done);
+            return;
+        }
+        done(url, answered);
+    });
+}
+
 void SGMotionArtistLogo(NSString *artist, CGFloat pixels, void (^done)(UIImage *logo)) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ SGMotionArtistLogo(artist, pixels, done); });
@@ -466,17 +490,12 @@ void SGMotionArtistLogo(NSString *artist, CGFloat pixels, void (^done)(UIImage *
         return;
     }
     lookUp([@"logo\n" stringByAppendingString:artistKey], ^(UIImage *logo) { done(logo); }, ^(void (^answer)(id, BOOL)) {
-        search(@"artists", artist, @"editorialArtwork", YES, ^(NSArray *found, BOOL answered) {
+        BOOL japanese = artistNameHasKana(artist);
+        findArtistLogo(artist, artistKey, pixels, japanese ? @"jp" : @"us", japanese ? @"us" : nil,
+                       ^(NSURL *url, BOOL answered) {
             if (!answered) {
                 answer(nil, NO);
                 return;
-            }
-            NSURL *url = nil;
-            for (id result in found) {
-                id attributes = dig(result, @"attributes");
-                if (![SGMotionNameKey(dig(attributes, @"name")) isEqualToString:artistKey]) continue;
-                url = logoURL(dig(attributes, @"editorialArtwork/musicContentColorLogoTrimmed"), pixels);
-                break;
             }
             SGLog(@"motion: %@ has %@", artist, url ? @"a logo" : @"no logo");
             if (!url) {
