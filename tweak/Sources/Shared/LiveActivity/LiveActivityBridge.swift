@@ -76,7 +76,11 @@ public final class SGLiveActivityBridge: NSObject {
                 pending.changes.removeLast()
             }
             pending.changes.append(change)
-            if pending.sending, let at = pending.sentAt, Date().timeIntervalSince(at) < kStuckAfter { return false }
+            if pending.sending {
+                // A worker was scheduled but has not picked up its first change yet.
+                // Starting another worker in that gap allows two states to land out of order.
+                guard let at = pending.sentAt, Date().timeIntervalSince(at) >= kStuckAfter else { return false }
+            }
             if pending.sending { log.notice("[spotifyglass] live activity: an update has not landed in \(kStuckAfter, privacy: .public) s, sending on past it") }
             pending.sending = true
             pending.sentAt = nil
