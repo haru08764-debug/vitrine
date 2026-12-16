@@ -197,9 +197,8 @@ static NSString *lyricsLine(NSString *trackID, NSString **next, NSString **trans
 // The cover for the card, read once a track from Spotify's now playing artwork: its color, darkened so
 // white text keeps its contrast, and a small JPEG of it. At a track change the player moves a moment
 // before Spotify hands over the new artwork, so it is read only once the now playing title is the
-// track's (as Shared/LockScreenLyrics/LyricsArtwork.x does); until then the last track's stays. Spotify
-// hands over a placeholder first and the cover after it, a new artwork object each time, so a new
-// object for the same track is read again.
+// track's (as Shared/LockScreenLyrics/LyricsArtwork.x does). Until then send the new title without the
+// preceding track's image or color. A new artwork object for the same track is read again.
 static NSString *sg_artTrack, *sg_tint, *sg_accent;
 static NSData *sg_cover;
 static __weak id sg_artObject;
@@ -253,6 +252,11 @@ static void readArtwork(SPTPlayerState *state, NSString *trackID) {
     if (!trackID) return;
     NSDictionary *info = MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo;
     if (![info[MPMediaItemPropertyTitle] isEqual:state.track.trackTitle]) return;
+    NSString *externalID = info[MPNowPlayingInfoPropertyExternalContentIdentifier];
+    // Compare IDs when MediaPlayer supplies a Spotify track URI; other IDs may be in a different namespace.
+    NSString *trackPrefix = @"spotify:track:";
+    if ([externalID isKindOfClass:NSString.class] && [externalID hasPrefix:trackPrefix] &&
+        ![[externalID substringFromIndex:trackPrefix.length] isEqualToString:trackID]) return;
     MPMediaItemArtwork *artwork = info[MPMediaItemPropertyArtwork];
     if ([trackID isEqualToString:sg_artTrack] && artwork == sg_artObject) return;
     sg_artObject = artwork;
@@ -294,11 +298,12 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
     NSInteger alignment = SGInt(SGKeyLiveActivityAlignment, SGLiveActivityAlignCenter);
     NSInteger withoutLyrics = SGInt(SGKeyLiveActivityWithoutLyrics, SGLiveActivityWithoutLyricsNote);
     readArtwork(state, trackID);
-    NSString *tint = sg_tint;
-    // Artwork off: no cover anywhere, the Dynamic Island's note in its place; the color is still the cover's.
-    NSData *cover = SGEnabled(SGKeyLiveActivityArtwork) ? sg_cover : nil;
+    BOOL hasCurrentArtwork = trackID.length && [trackID isEqualToString:sg_artTrack];
+    NSString *tint = hasCurrentArtwork ? sg_tint : nil;
+    // A track can update immediately, then pick up its cover and color with a second state.
+    NSData *cover = hasCurrentArtwork && SGEnabled(SGKeyLiveActivityArtwork) ? sg_cover : nil;
     NSInteger colors = SGInt(SGKeyLiveActivityColors, SGLiveActivityColorsSpotify);
-    NSString *accent = colors == SGLiveActivityColorsArtwork ? sg_accent : nil;
+    NSString *accent = hasCurrentArtwork && colors == SGLiveActivityColorsArtwork ? sg_accent : nil;
     BOOL progressBar = SGEnabled(SGKeyLiveActivityProgressBar);
     // The bar runs by itself from where the track started; paused, it holds at the share played.
     double duration = [state respondsToSelector:@selector(duration)] ? state.duration : 0;
@@ -339,7 +344,7 @@ static void tick(void) API_AVAILABLE(ios(17.0)) {
     NSDate *sleepEnd = SGSleepTimerEnd();
 
     NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObjects:@(view).stringValue, paused ? @"1" : @"0", line, next,
-        @(tab).stringValue, title, artist, shuffle ? @"1" : @"0", @(repeatMode).stringValue,
+        @(tab).stringValue, trackID ?: @"", title, artist, shuffle ? @"1" : @"0", @(repeatMode).stringValue,
         @((long long)sleepEnd.timeIntervalSince1970).stringValue, @(sleepMode).stringValue, tint ?: @"", translation ?: @"",
         paused ? @"" : @((long long)trackStart.timeIntervalSince1970).stringValue, paused ? @(round(pausedAt.doubleValue * 100)).stringValue : @"",
         cover ? sg_artTrack : @"", @(textSize).stringValue, @(alignment).stringValue, noLyrics ? @"1" : @"0",
