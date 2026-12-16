@@ -36,6 +36,9 @@ jobs:
 
       - name: Install tools
         run: |
+          if [[ "${RUNNER_ARCH:-}" == X64 && -L /usr/local/bin/openssl && "$(readlink /usr/local/bin/openssl)" == */openssl@1.1/* ]]; then
+            brew unlink openssl@1.1
+          fi
           brew install make dpkg ldid
           python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
 
