@@ -8,6 +8,8 @@
 #import "LiveActivity.h"
 #import "SGLiveActivityPreview.h"
 
+extern NSString *SGJa(NSString *text);
+
 static NSArray<NSString *> *viewNames(void) {
     return @[@"Lyrics", @"Queue", @"Control menu"];
 }
@@ -72,11 +74,11 @@ BOOL SGLiveActivityAllowedByInstall(void) {
 // At the top while the install lacks the key, saying why nothing shows and what to do.
 static SGModRow *missingRow(void) {
     SGModRow *row = SGWarningRow(@"Missing from this install", @"Tap for why", ^{
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Live Activity is missing"
-            message:@"iOS shows a Live Activity only for an app that says it has one, and only Vitrine's IPA build writes that into Spotify. This Spotify was put together another way, such as with Vitrine's .deb injected by hand, so iOS turns the card down. Build the IPA with Vitrine to get it."
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGJa(@"Live Activity is missing")
+            message:SGJa(@"iOS shows a Live Activity only for an app that says it has one, and only Vitrine's IPA build writes that into Spotify. This Spotify was put together another way, such as with Vitrine's .deb injected by hand, so iOS turns the card down. Build the IPA with Vitrine to get it.")
             preferredStyle:UIAlertControllerStyleAlert];
         alert.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:SGJa(@"OK") style:UIAlertActionStyleCancel handler:nil]];
         [SGTopController() presentViewController:alert animated:YES completion:nil];
     });
     row.visible = ^BOOL { return !SGLiveActivityAllowedByInstall(); };
