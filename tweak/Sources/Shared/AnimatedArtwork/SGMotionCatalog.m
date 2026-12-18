@@ -452,27 +452,40 @@ static NSURL *logoURL(id logo, CGFloat pixels) {
 }
 
 // Japanese display names can differ from the US catalog's romanized names. Try Japan
-// for names with kana, even if the phone region is set elsewhere. Do not guess aliases.
+// for names with kana, even if the phone region is set elsewhere.
 static BOOL artistNameHasKana(NSString *name) {
     return [name rangeOfString:@"[\\p{Hiragana}\\p{Katakana}]" options:NSRegularExpressionSearch].location != NSNotFound;
 }
 
-static NSURL *matchingArtistLogo(NSArray *results, NSString *artistKey, CGFloat pixels) {
+// `trustSearch` is for a kana display name searched in the Japanese storefront. Spotify
+// may name the artist in kana while Apple keeps the romanized name there too (Spotify's
+// "デュア・リパ" against Apple's "Dua Lipa"), so no result can match by name; Apple's
+// own search resolves the kana alias, and its top hit is that artist.
+static NSURL *matchingArtistLogo(NSArray *results, NSString *artistKey, CGFloat pixels, BOOL trustSearch) {
     for (id result in results) {
         id attributes = dig(result, @"attributes");
         if (![SGMotionNameKey(dig(attributes, @"name")) isEqualToString:artistKey]) continue;
-        // Preserve selection of the first exact name. A later namesake is not a safe substitute.
+        // Preserve selection of the first exact name. A later namesake is not a safe substitute,
+        // and an exact name without a logo stays without one.
         return logoURL(dig(attributes, @"editorialArtwork/musicContentColorLogoTrimmed"), pixels);
     }
-    return nil;
+    if (!trustSearch || !results.count) return nil;
+    // No exact name at all: take the search's top hit only, and only its own logo. A
+    // lower result with a logo is not evidence it is the same artist.
+    id attributes = dig(results.firstObject, @"attributes");
+    NSURL *url = logoURL(dig(attributes, @"editorialArtwork/musicContentColorLogoTrimmed"), pixels);
+    if (url) SGLog(@"motion: no exact name, taking the Japanese search's top hit %@ for the logo", dig(attributes, @"name"));
+    return url;
 }
 
 static void findArtistLogo(NSString *artist, NSString *artistKey, CGFloat pixels, NSString *storefront,
-                           NSString *fallback, void (^done)(NSURL *url, BOOL answered)) {
+                           NSString *fallback, BOOL trustSearch, void (^done)(NSURL *url, BOOL answered)) {
     searchIn(storefront, @"artists", artist, @"editorialArtwork", YES, ^(NSArray *found, BOOL answered) {
-        NSURL *url = answered ? matchingArtistLogo(found, artistKey, pixels) : nil;
+        NSURL *url = answered ? matchingArtistLogo(found, artistKey, pixels, trustSearch) : nil;
         if (answered && !url && fallback.length) {
-            findArtistLogo(artist, artistKey, pixels, fallback, nil, done);
+            // The fallback storefront gets the kana term as-is; only the Japanese
+            // search is trusted to resolve it, so the fallback stays exact-only.
+            findArtistLogo(artist, artistKey, pixels, fallback, nil, NO, done);
             return;
         }
         done(url, answered);
@@ -491,7 +504,7 @@ void SGMotionArtistLogo(NSString *artist, CGFloat pixels, void (^done)(UIImage *
     }
     lookUp([@"logo\n" stringByAppendingString:artistKey], ^(UIImage *logo) { done(logo); }, ^(void (^answer)(id, BOOL)) {
         BOOL japanese = artistNameHasKana(artist);
-        findArtistLogo(artist, artistKey, pixels, japanese ? @"jp" : @"us", japanese ? @"us" : nil,
+        findArtistLogo(artist, artistKey, pixels, japanese ? @"jp" : @"us", japanese ? @"us" : nil, japanese,
                        ^(NSURL *url, BOOL answered) {
             if (!answered) {
                 answer(nil, NO);
