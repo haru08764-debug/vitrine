@@ -47,6 +47,9 @@ extern const CGFloat SGRHeaderInfoTitleRise;  // 56, of the content over the pic
 // A picture drawn in the title's place, such as an artist's logo; the title stays its spoken name. nil
 // draws the title again.
 - (void)showTitleImage:(UIImage *)image;
+// The title picture is still being asked for: the title itself stays undrawn meanwhile, so the name
+// does not show first and give way to the picture a moment later. Cleared when the answer lands.
+- (void)setTitlePending:(BOOL)pending;
 // The height the content wants at `width`, from the top of the title to the bottom of the description.
 - (CGFloat)contentHeightForWidth:(CGFloat)width;
 // Where the content starts, from the top; 0 keeps it on the bottom edge. Content that would then run past the
