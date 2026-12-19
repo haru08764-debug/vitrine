@@ -60,6 +60,7 @@ UIImageView *SGRCreatorPicture(UIView *root) {
     UIImageView *_picture;   // the creator's, round, before the name
     __weak UIImageView *_pictureSource;
     UIImage *_titleImage;   // what the title's place is laid out for; the logo keeps its picture while it fades out
+    BOOL _titlePending;     // a title picture is being asked for; the title waits undrawn
     SGRMirrorButton *_shuffle, *_trailing;
     SGRPlayCapsule *_play;
     __weak UIView *_creatorLink;
@@ -131,7 +132,7 @@ UIImageView *SGRCreatorPicture(UIView *root) {
     [self setNeedsLayout];
     void (^fade)(void) = ^{
         self->_logo.alpha = image ? 1 : 0;
-        self->_title.alpha = image ? 0 : 1;
+        self->_title.alpha = image || self->_titlePending ? 0 : 1;
     };
     void (^faded)(BOOL) = ^(BOOL finished) {
         if (self->_titleImage) return;
@@ -145,6 +146,19 @@ UIImageView *SGRCreatorPicture(UIView *root) {
     }
     SGRAnimate(SGRMotionFade, fade, faded);
     SGRAnimateLayout(self, ^{ [self layoutIfNeeded]; }, nil);
+}
+
+- (void)setTitlePending:(BOOL)pending {
+    if (_titlePending == pending) return;
+    _titlePending = pending;
+    if (_titleImage) return;
+    // Out of a window the page is not on screen yet, so the title simply starts undrawn;
+    // in one, the wait ending without a picture fades the title in.
+    if (!self.window) {
+        _title.alpha = pending ? 0 : 1;
+        return;
+    }
+    SGRAnimate(SGRMotionFade, ^{ self->_title.alpha = pending ? 0 : 1; }, nil);
 }
 
 // The space under a line: a picture needs more room under it than a line of text does.
