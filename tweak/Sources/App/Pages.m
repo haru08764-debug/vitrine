@@ -163,6 +163,7 @@ UIViewController *SGPlayerSettingsPage(void) {
     // Switch to video is the same chip of Spotify's player under either look.
     [sections addObject:SGSection(native ? nil : @"Hide on the player", @[
         SGHideRow(@"Switch to video", @"The chip over the title of a song with a music video", SGKeyHideVideoSwitch),
+        SGHideRow(@"Buttons beside the title", @"The ✕ and ✓ in a Mix, and the add button elsewhere", SGKeyHideTitleButtons),
     ])];
 
     [sections addObject:SGNotedSection(@"Lossless", @[
