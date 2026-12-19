@@ -5,3 +5,6 @@ UIViewController *SGLockScreenWidgetPage(void);
 
 // Switch to video hidden from the player under either look (VideoSwitch.x), off until switched on.
 #define SGKeyHideVideoSwitch @"spotifyglass.hide.videoSwitch"
+
+// The buttons beside the player's title hidden under either look (TitleButtons.x), off until switched on.
+#define SGKeyHideTitleButtons @"spotifyglass.hide.titleButtons"
