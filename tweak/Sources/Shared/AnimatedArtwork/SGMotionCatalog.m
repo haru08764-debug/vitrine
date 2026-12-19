@@ -1,6 +1,6 @@
 // Animated album covers, artist logos and songs by ISRC from Apple Music's catalog. The catalog takes the developer
 // token Apple Music's web player carries, so the token is read out of the web player's script and
-// kept until it is about to expire. Answers are kept for the launch, and an album's for a week on disk.
+// kept until it is about to expire. Answers are kept for the launch, and an album's and a logo's for a week on disk.
 #import "Core/SGCore.h"
 #import "AnimatedArtwork.h"
 
@@ -16,8 +16,8 @@ static NSMutableDictionary<NSString *, id> *sg_kept;
 static NSMutableDictionary<NSString *, NSMutableArray *> *sg_waiting;
 static NSMutableArray<void (^)(NSString *)> *sg_tokenWaiting;
 
-// An album's answer, its clip's address or that it has none, kept on disk so that an album opened before starts at
-// once after a relaunch, without the token and the search. Older answers are asked again.
+// An album's or a logo's answer, its address or that it has none, kept on disk so that one opened before
+// starts at once after a relaunch, without the token and the search. Older answers are asked again.
 static const NSTimeInterval kAlbumAnswerLife = 7 * 24 * 3600;
 
 static NSURL *albumAnswersFile(void) {
@@ -28,7 +28,7 @@ static NSURL *albumAnswersFile(void) {
 // Key to {url: the address, "" for none; at: when it was asked}.
 static NSMutableDictionary<NSString *, NSDictionary *> *sg_albumAnswers;
 
-static void keepAlbumAnswer(NSString *key, NSURL *remote) {
+static void keepAnswer(NSString *key, NSURL *remote) {
     sg_albumAnswers[key] = @{@"url": remote.absoluteString ?: @"", @"at": NSDate.date};
     NSURL *file = albumAnswersFile();
     [NSFileManager.defaultManager createDirectoryAtURL:file.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
@@ -334,7 +334,7 @@ static void lookUp(NSString *key, void (^done)(id value), void (^look)(void (^an
     sg_waiting[key] = [NSMutableArray arrayWithObject:[done copy]];
     look(^(id value, BOOL keep) {
         if (keep) sg_kept[key] = value ?: NSNull.null;
-        if (keep && [key hasPrefix:@"album\n"] && (!value || [value isKindOfClass:NSURL.class])) keepAlbumAnswer(key, value);
+        if (keep && ([key hasPrefix:@"album\n"] || [key hasPrefix:@"logo\n"]) && (!value || [value isKindOfClass:NSURL.class])) keepAnswer(key, value);
         NSArray *callers = sg_waiting[key];
         [sg_waiting removeObjectForKey:key];
         for (void (^caller)(id) in callers) caller(value);
@@ -452,29 +452,35 @@ static NSURL *logoURL(id logo, CGFloat pixels) {
 }
 
 // Japanese display names can differ from the US catalog's romanized names. Try Japan
-// for names with kana, even if the phone region is set elsewhere.
-static BOOL artistNameHasKana(NSString *name) {
-    return [name rangeOfString:@"[\\p{Hiragana}\\p{Katakana}]" options:NSRegularExpressionSearch].location != NSNotFound;
+// for names with kana or kanji, even if the phone region is set elsewhere. Kanji counts
+// too: Spotify's "Official髭男dism" has no kana, and only the Japanese catalog names
+// the artist that way.
+static BOOL artistNameIsJapanese(NSString *name) {
+    return [name rangeOfString:@"[\\p{Hiragana}\\p{Katakana}\\p{Han}]" options:NSRegularExpressionSearch].location != NSNotFound;
 }
 
-// `trustSearch` is for a kana display name searched in the Japanese storefront. Spotify
-// may name the artist in kana while Apple keeps the romanized name there too (Spotify's
-// "デュア・リパ" against Apple's "Dua Lipa"), so no result can match by name; Apple's
-// own search resolves the kana alias, and its top hit is that artist.
+// `trustSearch` is for a Japanese display name searched in the Japanese storefront.
+// Spotify may name the artist in kana while Apple keeps the romanized name there too
+// (Spotify's "デュア・リパ" against Apple's "Dua Lipa"), so no result can match by
+// name; Apple's own search resolves the kana alias, and its top hit is that artist.
 static NSURL *matchingArtistLogo(NSArray *results, NSString *artistKey, CGFloat pixels, BOOL trustSearch) {
     for (id result in results) {
         id attributes = dig(result, @"attributes");
         if (![SGMotionNameKey(dig(attributes, @"name")) isEqualToString:artistKey]) continue;
-        // Preserve selection of the first exact name. A later namesake is not a safe substitute,
-        // and an exact name without a logo stays without one.
-        return logoURL(dig(attributes, @"editorialArtwork/musicContentColorLogoTrimmed"), pixels);
+        NSURL *url = logoURL(dig(attributes, @"editorialArtwork/musicContentColorLogoTrimmed"), pixels);
+        if (url) return url;
+        // An exact name without a logo is not always the artist: Spotify's
+        // "ザ・ビートルズ" also names a Sesame Street parody in the Japanese catalog,
+        // while the search's top hit is "ビートルズ" with the logo. Under trustSearch
+        // the top hit below still gets its chance; otherwise the exact name stands.
+        break;
     }
     if (!trustSearch || !results.count) return nil;
-    // No exact name at all: take the search's top hit only, and only its own logo. A
-    // lower result with a logo is not evidence it is the same artist.
+    // Take the search's top hit only, and only its own logo. A lower result with a
+    // logo is not evidence it is the same artist.
     id attributes = dig(results.firstObject, @"attributes");
     NSURL *url = logoURL(dig(attributes, @"editorialArtwork/musicContentColorLogoTrimmed"), pixels);
-    if (url) SGLog(@"motion: no exact name, taking the Japanese search's top hit %@ for the logo", dig(attributes, @"name"));
+    if (url) SGLog(@"motion: taking the Japanese search's top hit %@ for the logo", dig(attributes, @"name"));
     return url;
 }
 
@@ -492,6 +498,35 @@ static void findArtistLogo(NSString *artist, NSString *artistKey, CGFloat pixels
     });
 }
 
+// A logo picture kept on disk beside the answers, so an artist opened before shows
+// the logo at once after a relaunch instead of the name first and the logo after it.
+static NSURL *logoFile(NSURL *url) {
+    NSURL *caches = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    NSString *name = [NSString stringWithFormat:@"%lu.png", (unsigned long)url.absoluteString.hash];
+    return [[caches URLByAppendingPathComponent:@"Vitrine/Motion/logos"] URLByAppendingPathComponent:name];
+}
+
+static void logoImage(NSURL *url, void (^done)(UIImage *logo)) {
+    if (!url) {
+        done(nil);
+        return;
+    }
+    UIImage *kept = [UIImage imageWithContentsOfFile:logoFile(url).path];
+    if (kept) {
+        done(kept);
+        return;
+    }
+    fetch(requestFor(url), ^id(NSData *data) { return data; }, ^(NSData *data, NSInteger status) {
+        UIImage *logo = status == 200 ? [UIImage imageWithData:data] : nil;
+        if (logo) {
+            NSURL *file = logoFile(url);
+            [NSFileManager.defaultManager createDirectoryAtURL:file.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+            [data writeToURL:file atomically:YES];
+        }
+        done(logo);
+    });
+}
+
 void SGMotionArtistLogo(NSString *artist, CGFloat pixels, void (^done)(UIImage *logo)) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ SGMotionArtistLogo(artist, pixels, done); });
@@ -502,8 +537,10 @@ void SGMotionArtistLogo(NSString *artist, CGFloat pixels, void (^done)(UIImage *
         done(nil);
         return;
     }
-    lookUp([@"logo\n" stringByAppendingString:artistKey], ^(UIImage *logo) { done(logo); }, ^(void (^answer)(id, BOOL)) {
-        BOOL japanese = artistNameHasKana(artist);
+    // The answer kept is the logo's address, on disk for a week as an album's is; the
+    // picture itself is kept beside it, so a kept answer draws without the network.
+    lookUp([@"logo\n" stringByAppendingString:artistKey], ^(NSURL *url) { logoImage(url, done); }, ^(void (^answer)(id, BOOL)) {
+        BOOL japanese = artistNameIsJapanese(artist);
         findArtistLogo(artist, artistKey, pixels, japanese ? @"jp" : @"us", japanese ? @"us" : nil, japanese,
                        ^(NSURL *url, BOOL answered) {
             if (!answered) {
@@ -511,13 +548,7 @@ void SGMotionArtistLogo(NSString *artist, CGFloat pixels, void (^done)(UIImage *
                 return;
             }
             SGLog(@"motion: %@ has %@", artist, url ? @"a logo" : @"no logo");
-            if (!url) {
-                answer(nil, YES);
-                return;
-            }
-            fetch(requestFor(url), ^id(NSData *data) { return [UIImage imageWithData:data]; }, ^(UIImage *logo, NSInteger status) {
-                answer(logo, status == 200);
-            });
+            answer(url, YES);
         });
     });
 }
