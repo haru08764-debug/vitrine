@@ -68,17 +68,29 @@ static NSString *trimmed(NSString *text) {
 static char kLogoNameKey;
 
 // Apple Music's logo for the artist in place of the name, where Apple Music has one. Asked once per name;
-// the catalog remembers the answer for the launch.
+// the catalog remembers the answer on disk, so a kept one draws at once. While an unkept answer is being
+// asked for, the name waits undrawn rather than showing first and giving way to the logo; the wait is
+// capped, so a slow answer still leaves the name on screen and the logo crosses over it as before.
 static void showLogo(SGRHeaderInfo *info, NSString *name) {
     if (!name.length || !SGEnabled(SGRKeyArtistLogo) || [objc_getAssociatedObject(info, &kLogoNameKey) isEqualToString:name]) return;
     objc_setAssociatedObject(info, &kLogoNameKey, name, OBJC_ASSOCIATION_COPY_NONATOMIC);
     __weak SGRHeaderInfo *weakInfo = info;
+    __block BOOL answered = NO;
     CGFloat pixels = UIScreen.mainScreen.bounds.size.width * UIScreen.mainScreen.scale;
     SGMotionArtistLogo(name, pixels, ^(UIImage *logo) {
+        answered = YES;
         SGRHeaderInfo *shown = weakInfo;
         if (!shown || ![objc_getAssociatedObject(shown, &kLogoNameKey) isEqualToString:name]) return;
+        [shown setTitlePending:NO];
         [shown showTitleImage:logo];
         if (logo) SGLog(@"redesign artist: Apple Music's logo for %@", name);
+    });
+    if (answered) return;
+    [info setTitlePending:YES];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        SGRHeaderInfo *shown = weakInfo;
+        if (answered || !shown || ![objc_getAssociatedObject(shown, &kLogoNameKey) isEqualToString:name]) return;
+        [shown setTitlePending:NO];
     });
 }
 
