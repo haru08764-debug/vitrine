@@ -1375,6 +1375,7 @@ typedef struct {
     BOOL _showing;
     CAGradientLayer *_fade;
     SGRCreditLabel *_credit;
+    UILabel *_songwritingCredit;
     NSString *_creditSource;   // the source the credit was settled on, nil until the lyrics name one
     NSArray<SGLyricsLink *> *_creditLinks;
     CGFloat _fontSize, _margin, _lineGap, _blurPerLine, _maxBlur;
@@ -1423,6 +1424,13 @@ typedef struct {
     _crediting = SGFlag(SGKeyLyricsCredit, NO);
     _sweepsEstimates = SGFlag(SGKeyLyricsSimulateWords, NO);
     [_scroll addSubview:_credit];
+    _songwritingCredit = [[UILabel alloc] initWithFrame:CGRectZero];
+    _songwritingCredit.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    _songwritingCredit.adjustsFontForContentSizeCategory = YES;
+    _songwritingCredit.textColor = SGRSecondary();
+    _songwritingCredit.numberOfLines = 0;
+    _songwritingCredit.hidden = YES;
+    [_scroll addSubview:_songwritingCredit];
     __weak SGRKaraokeView *weakSelf = self;
     _credit.activate = ^BOOL {
         SGRKaraokeView *page = weakSelf;
@@ -2145,6 +2153,8 @@ static BOOL anyUntranslated(NSArray<SGKaraokeLine *> *lines) {
     _passedOver = nil;
     _builtWidth = 0;
     [self creditTo:nil];
+    _songwritingCredit.text = nil;
+    _songwritingCredit.hidden = YES;
     [self dropLineViews];
     [self offerExtras];
 }
@@ -2341,9 +2351,18 @@ static BOOL anyUntranslated(NSArray<SGKaraokeLine *> *lines) {
     for (NSNumber *key in _shown) [self placeLine:_shown[key] at:key.integerValue animated:animated];
     [self placeBreak];
     [self placeCreditAnimated:animated];
+    CGFloat extraCreditScroll = 0;
+    if (_songwritingCredit.text.length) {
+        CGFloat width = MAX(self.bounds.size.width - 2 * _margin, 1);
+        CGFloat height = ceil([_songwritingCredit sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)].height);
+        CGFloat top = [self topOfLine:0] - kCreditGap - height;
+        _songwritingCredit.frame = CGRectMake(_margin, top, width, height);
+        _songwritingCredit.hidden = !_showing;
+        extraCreditScroll = MAX(0, 16 + height + kCreditGap - self.bounds.size.height * kAnchor);
+    }
     // Room to scroll until the first line or the last one reaches the anchor.
     CGFloat lastTop = _tops.lastObject.doubleValue + (_openBreak >= 0 ? [self breakRoom] : 0);
-    _scroll.contentInset = UIEdgeInsetsMake(_focusTop, 0, MAX(0, lastTop - _focusTop), 0);
+    _scroll.contentInset = UIEdgeInsetsMake(_focusTop + extraCreditScroll, 0, MAX(0, lastTop - _focusTop), 0);
 }
 
 // The credit, under the last line as Spotify's and Apple Music's are: it moves with the stack, so it is seen at the
@@ -2405,6 +2424,7 @@ static BOOL anyUntranslated(NSArray<SGKaraokeLine *> *lines) {
 
 - (NSArray *)accessibilityElements {
     NSMutableArray *elements = [NSMutableArray array];
+    if (!_songwritingCredit.hidden && CGRectIntersectsRect(_scroll.bounds, _songwritingCredit.frame)) [elements addObject:_songwritingCredit];
     for (NSNumber *key in [[_shown allKeys] sortedArrayUsingSelector:@selector(compare:)]) [elements addObject:_shown[key]];
     if (_extrasBox && !_extrasBox.hidden) [elements addObject:_extrasBox];
     if (!_credit.hidden) [elements addObject:_credit];
@@ -2424,6 +2444,7 @@ static BOOL anyUntranslated(NSArray<SGKaraokeLine *> *lines) {
     self.hidden = !showing;
     if (showing && !_browsing) _scroll.contentOffset = CGPointZero;
     _credit.hidden = !showing || !_credit.text.length;
+    _songwritingCredit.hidden = !showing || !_songwritingCredit.text.length;
     for (UIView *sibling in self.superview.subviews) {
         if (sibling != self) sibling.alpha = showing ? 0 : 1;
     }
@@ -2500,6 +2521,14 @@ static BOOL anyUntranslated(NSArray<SGKaraokeLine *> *lines) {
         [self setNeedsLayout];
     }
     [self setShowing:_tops != nil];
+    if (!_sample && _lines) {
+        NSString *credit = SGLyricsSongwritingCredit(track);
+        if (credit != _songwritingCredit.text && ![credit isEqualToString:_songwritingCredit.text]) {
+            _songwritingCredit.text = credit;
+            _songwritingCredit.hidden = !_showing || !credit.length;
+            [self setNeedsLayout];
+        }
+    }
     // The source is settled a moment after the lines are, so it is asked for until it answers.
     if (!_sample && _lines && !_creditSource) [self creditTo:SGLyricsCreditFor(track)];
     if (!_tops) return;

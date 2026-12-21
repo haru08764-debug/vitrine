@@ -66,6 +66,9 @@
 // The lines as Spotify's own page takes them, ♪ over a break and an empty line at the end.
 void SGLyricsPageLines(NSArray<SGKaraokeLine *> *lines, NSArray<NSNumber *> **starts, NSArray<NSString *> **texts);
 
+// Japanese songwriting credits from an already-loaded source for this track ID, or nil.
+NSString *SGLyricsSongwritingCredit(NSString *trackID);
+
 // Calls back on the main queue, nil when the source has nothing for the track.
 typedef void (^SGLyricsAsk)(SGLyricsQuery *query, void (^done)(SGLyricsResult *result));
 

@@ -9,6 +9,7 @@
 // when those above it had nothing timed, and then only for what they lacked.
 #import "Core/SGCore.h"
 #import "LyricsSources.h"
+#import "SongwritingCreditRules.h"
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/LocalFiles/LocalFiles.h"
 #import "Shared/LocalFiles/LocalLyrics.h"
@@ -154,6 +155,96 @@ void SGLyricsPageLines(NSArray<SGKaraokeLine *> *lines, NSArray<NSNumber *> **st
     *texts = said;
 }
 
+#pragma mark - songwriting credits
+
+static NSCache<NSString *, NSString *> *songwritingCredits(void) {
+    static NSCache<NSString *, NSString *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 128; });
+    return cache;
+}
+
+NSString *SGLyricsSongwritingCredit(NSString *trackID) {
+    return trackID.length ? [songwritingCredits() objectForKey:trackID] : nil;
+}
+
+static NSString *formatSongwritingCredit(NSString *writer, NSString *composer) {
+    if (writer.length && [writer isEqualToString:composer]) return [@"作詞・作曲：" stringByAppendingString:writer];
+    if (writer.length && composer.length) return [NSString stringWithFormat:@"作詞：%@\n作曲：%@", writer, composer];
+    if (writer.length) return [@"作詞：" stringByAppendingString:writer];
+    return composer.length ? [@"作曲：" stringByAppendingString:composer] : nil;
+}
+
+// Keep names as provided. Do not display Han names from this source: the text does not establish
+// their Japanese spelling. Reject complete values containing unknown scripts or annotations.
+static NSString *displayCreditName(const char *value) {
+    if (!value) return nil;
+    NSString *name = [[NSString stringWithUTF8String:value] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!name.length || name.length > 120) return nil;
+    NSString *allowed = @"\\A[\\p{Latin}\\p{Hiragana}\\p{Katakana}\\p{M}0-9 .・･'’&/＋+‑-]+\\z";
+    NSString *letters = @"[\\p{Latin}\\p{Hiragana}\\p{Katakana}]";
+    return [name rangeOfString:allowed options:NSRegularExpressionSearch].location != NSNotFound &&
+           [name rangeOfString:letters options:NSRegularExpressionSearch].location != NSNotFound ? name : nil;
+}
+
+// Discard only a labeled credit block at the beginning of KuGou's parsed result.
+// An exact title or title/performer line may precede it and is not altered.
+static void stripKuGouCreditPreamble(SGLyricsResult *result, SGLyricsQuery *query) {
+    NSArray<SGKaraokeLine *> *lines = result.karaokeLines;
+    if (lines.count < 2) return;
+    NSString *(^textAt)(NSUInteger) = ^NSString *(NSUInteger index) {
+        return [SGKaraokeLineText(lines[index]) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    };
+    NSString *title = query.title ?: @"", *artist = query.artist ?: @"", *first = textAt(0);
+    BOOL hasTitle = NO;
+    if (title.length) {
+        NSString *titleKey = SGLyricsMatchKey(title);
+        hasTitle = titleKey.length && [SGLyricsMatchKey(first) isEqualToString:titleKey];
+        NSArray<NSString *> *parts = [first componentsSeparatedByString:@"-"];
+        if (!hasTitle && titleKey.length && artist.length && parts.count == 2 &&
+            [SGLyricsMatchKey(parts[0]) isEqualToString:titleKey]) {
+            NSString *performer = [[parts[1] componentsSeparatedByString:@" ("] firstObject];
+            hasTitle = [SGLyricsMatchKey(performer) isEqualToString:SGLyricsMatchKey(artist)];
+        }
+    }
+    NSUInteger begin = hasTitle ? 1 : 0;
+    SGCreditLineKind kinds[9];
+    NSUInteger count = MIN(lines.count - begin, sizeof kinds / sizeof *kinds);
+    for (NSUInteger i = 0; i < count; i++) kinds[i] = SGCreditClassify(textAt(begin + i).UTF8String, NULL);
+    NSUInteger drop = SGCreditPreambleLength(kinds, count);
+    if (!drop) return;
+    if (query.trackID.length) {
+        NSString *writer = nil, *composer = nil;
+        BOOL unknownWriter = NO, unknownComposer = NO;
+        for (NSUInteger i = 0; i < drop; i++) {
+            // Retain the NSString across use of UTF8String; the borrowed pointer never leaves this scope.
+            __attribute__((objc_precise_lifetime)) NSString *line = textAt(begin + i);
+            const char *value = NULL;
+            SGCreditLineKind kind = SGCreditClassify(line.UTF8String, &value);
+            NSString *name = displayCreditName(value);
+            if (kind == SGCreditLyricist || kind == SGCreditBoth) {
+                unknownWriter |= !name || (writer && ![writer isEqualToString:name]);
+                if (name) writer = name;
+            }
+            if (kind == SGCreditComposer || kind == SGCreditBoth) {
+                unknownComposer |= !name || (composer && ![composer isEqualToString:name]);
+                if (name) composer = name;
+            }
+        }
+        NSString *credit = formatSongwritingCredit(unknownWriter ? nil : writer, unknownComposer ? nil : composer);
+        if (credit.length) [songwritingCredits() setObject:credit forKey:query.trackID];
+        else [songwritingCredits() removeObjectForKey:query.trackID];
+    }
+    NSUInteger end = begin + drop;
+    NSArray<SGKaraokeLine *> *body = [lines subarrayWithRange:NSMakeRange(end, lines.count - end)];
+    result.karaokeLines = hasTitle ? [@[lines.firstObject] arrayByAddingObjectsFromArray:body] : body;
+    NSArray<NSNumber *> *starts;
+    NSArray<NSString *> *texts;
+    SGLyricsPageLines(result.karaokeLines, &starts, &texts);
+    result.starts = starts;
+    result.texts = texts;
+}
+
 #pragma mark - which sources there are, and in what order
 
 NSArray<SGLyricsProvider *> *SGLyricsAllProviders(void) {
@@ -170,7 +261,14 @@ NSArray<SGLyricsProvider *> *SGLyricsAllProviders(void) {
             // start; the rest wait for the player to name the track before they can search.
             provider.needsName = ![key isEqualToString:@"musixmatch"] && ![key isEqualToString:SGSpicyLyricsKey];
             provider.untimed = [key isEqualToString:@"genius"];
-            provider.ask = ask;
+            if ([key isEqualToString:@"kugou"]) {
+                provider.ask = ^(SGLyricsQuery *query, void (^done)(SGLyricsResult *)) {
+                    ask(query, ^(SGLyricsResult *result) {
+                        stripKuGouCreditPreamble(result, query);
+                        done(result);
+                    });
+                };
+            } else provider.ask = ask;
             return provider;
         };
         all = @[
