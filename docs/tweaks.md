@@ -267,7 +267,12 @@ Shared:
                   sheet as the system menu (Redesigned/ContextMenu), whose own items stand in for the block, so the
                   block stays out of it unless the sheet itself is shown (SGPlayerMenuReplaced). Switch to video,
                   the chip over the title of a song with a music video, is hidden under either look on request
-                  (VideoSwitch.x, spotifyglass.hide.videoSwitch), by its identifier in FloatingElementsUnit.
+                  (VideoSwitch.x, spotifyglass.hide.videoSwitch), by its identifier in FloatingElementsUnit. The
+                  buttons beside the title, the ✕ and ✓ a Mix puts there and the add button elsewhere, are
+                  hidden the same way (TitleButtons.x, spotifyglass.hide.titleButtons). The search starts at
+                  the title label and accepts a horizontal row with one or two trailing actions,
+                  including custom accessible buttons. Mixed or unknown controls are kept. The
+                  action slots go by alpha and keep their layout space.
                   The sleep timer (SleepTimer.m, set from the Live Activity) pauses Spotify at a time, at the end of
                   the track or at the end of the album or playlist, the last track of it found by the tracks to come
                   that are neither queued by hand nor autoplay's (SPTPlayerTrack's provider), or by the next one
