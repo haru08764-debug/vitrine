@@ -1375,7 +1375,10 @@ typedef struct {
     BOOL _showing;
     CAGradientLayer *_fade;
     SGRCreditLabel *_credit;
-    UILabel *_songwritingCredit;
+    NSString *_inlineCreditText;
+    NSArray<SGRKaraokeLineView *> *_inlineCredits;
+    CGFloat _inlineCreditWidth, _inlineCreditFontSize, _inlineCreditRoom;
+    NSInteger _placedFocusIndex;
     NSString *_creditSource;   // the source the credit was settled on, nil until the lyrics name one
     NSArray<SGLyricsLink *> *_creditLinks;
     CGFloat _fontSize, _margin, _lineGap, _blurPerLine, _maxBlur;
@@ -1424,13 +1427,6 @@ typedef struct {
     _crediting = SGFlag(SGKeyLyricsCredit, NO);
     _sweepsEstimates = SGFlag(SGKeyLyricsSimulateWords, NO);
     [_scroll addSubview:_credit];
-    _songwritingCredit = [[UILabel alloc] initWithFrame:CGRectZero];
-    _songwritingCredit.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-    _songwritingCredit.adjustsFontForContentSizeCategory = YES;
-    _songwritingCredit.textColor = SGRSecondary();
-    _songwritingCredit.numberOfLines = 0;
-    _songwritingCredit.hidden = YES;
-    [_scroll addSubview:_songwritingCredit];
     __weak SGRKaraokeView *weakSelf = self;
     _credit.activate = ^BOOL {
         SGRKaraokeView *page = weakSelf;
@@ -1747,7 +1743,8 @@ typedef struct {
         // here, inside whatever animation resized the page, so the sung line rides along with it rather than
         // springing to the new anchor at the next line, and the band the height opens is filled in.
         _sightOffset = -CGFLOAT_MAX;
-        [self placeLinesAnimated:NO];
+        if (_browsing) [self updateInlineCreditsDuringBrowse];
+        else [self placeLinesAnimated:NO];
     }
     _placedHeight = self.bounds.size.height;
 }
@@ -1773,6 +1770,9 @@ typedef struct {
 - (void)dropLineViews {
     for (UIView *view in _shown.allValues) [view removeFromSuperview];
     [_shown removeAllObjects];
+    for (UIView *view in _inlineCredits) [view removeFromSuperview];
+    _inlineCredits = nil;
+    _inlineCreditWidth = _inlineCreditRoom = 0;
     _tops = nil;
     _sightArrangement = NSUIntegerMax;
     _build++;
@@ -2153,8 +2153,7 @@ static BOOL anyUntranslated(NSArray<SGKaraokeLine *> *lines) {
     _passedOver = nil;
     _builtWidth = 0;
     [self creditTo:nil];
-    _songwritingCredit.text = nil;
-    _songwritingCredit.hidden = YES;
+    _inlineCreditText = nil;
     [self dropLineViews];
     [self offerExtras];
 }
@@ -2208,10 +2207,18 @@ static BOOL anyUntranslated(NSArray<SGKaraokeLine *> *lines) {
 // change meanwhile (the player's controls go as a scroll starts, and the anchor moves with the height)
 // and a break can open or close, and a line made for the view then went by the new anchor while the
 // lines beside it kept the old one, the two running into each other.
+- (BOOL)hasInlineCreditHeading {
+    return _tops.count > 1 && _lines.firstObject.providerHeading;
+}
+
+- (CGFloat)stackTopOfLine:(NSInteger)index {
+    return _tops[index].doubleValue + (index > 0 && [self hasInlineCreditHeading] ? _inlineCreditRoom : 0);
+}
+
 - (CGFloat)topOfLine:(NSInteger)index {
     CGFloat anchor = _browsing ? _browseAnchor : self.bounds.size.height * kAnchor;
     NSInteger openBreak = _browsing ? _browseBreak : _openBreak;
-    CGFloat top = anchor + _tops[index].doubleValue - _focusTop;
+    CGFloat top = anchor + [self stackTopOfLine:index] - _focusTop;
     return openBreak >= 0 && index >= openBreak ? top + [self breakRoom] : top;
 }
 
@@ -2346,23 +2353,111 @@ static BOOL anyUntranslated(NSArray<SGKaraokeLine *> *lines) {
 // below, lit; the stack moves on to it once the line at the anchor is sung out.
 - (void)placeLinesAnimated:(BOOL)animated {
     if (_browsing || !_tops.count) return;
-    _focusTop = _tops[(NSUInteger)MAX(_focus, 0)].doubleValue;
+    CGFloat previousRoom = _inlineCreditRoom;
+    [self prepareInlineCredits];
+    if (previousRoom != _inlineCreditRoom) _sightArrangement = NSUIntegerMax;
+    _placedFocusIndex = MAX(_focus, 0);
+    _focusTop = [self stackTopOfLine:_placedFocusIndex];
     [self showLinesInSight];
     for (NSNumber *key in _shown) [self placeLine:_shown[key] at:key.integerValue animated:animated];
     [self placeBreak];
     [self placeCreditAnimated:animated];
-    CGFloat extraCreditScroll = 0;
-    if (_songwritingCredit.text.length) {
-        CGFloat width = MAX(self.bounds.size.width - 2 * _margin, 1);
-        CGFloat height = ceil([_songwritingCredit sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)].height);
-        CGFloat top = [self topOfLine:0] - kCreditGap - height;
-        _songwritingCredit.frame = CGRectMake(_margin, top, width, height);
-        _songwritingCredit.hidden = !_showing;
-        extraCreditScroll = MAX(0, 16 + height + kCreditGap - self.bounds.size.height * kAnchor);
+    [self placeInlineCreditsPreservingOffset:NO];
+}
+
+// Credits are ordinary-looking, read-only rows in the scrollable lyric stack. They are plain
+// text views and not entries in _lines, so they never seek, sweep or change the beat.
+- (void)prepareInlineCredits {
+    CGFloat width = MAX(self.bounds.size.width - 2 * _margin, 1);
+    if (_inlineCreditWidth != width || _inlineCreditFontSize != _fontSize) {
+        for (UIView *view in _inlineCredits) [view removeFromSuperview];
+        _inlineCredits = nil;
+        _inlineCreditWidth = width;
+        _inlineCreditFontSize = _fontSize;
     }
-    // Room to scroll until the first line or the last one reaches the anchor.
-    CGFloat lastTop = _tops.lastObject.doubleValue + (_openBreak >= 0 ? [self breakRoom] : 0);
-    _scroll.contentInset = UIEdgeInsetsMake(_focusTop + extraCreditScroll, 0, MAX(0, lastTop - _focusTop), 0);
+    if (!_inlineCredits && _inlineCreditText.length) {
+        SGRKaraokeStyle *style = [[SGRKaraokeStyle alloc] initWithSize:_fontSize order:@[@(SGRLyricsTextLyrics)]
+                                                         pronunciation:NO translation:NO romanised:NO];
+        NSMutableArray<SGRKaraokeLineView *> *rows = [NSMutableArray array];
+        for (NSString *text in [_inlineCreditText componentsSeparatedByString:@"\n"]) {
+            if (!text.length) continue;
+            NSMutableArray<SGKaraokeWord *> *words = [NSMutableArray array];
+            for (NSString *part in [text componentsSeparatedByString:@" "]) {
+                if (!part.length) continue;
+                SGKaraokeWord *word = [SGKaraokeWord new];
+                word.text = part;
+                [words addObject:word];
+            }
+            SGKaraokeLine *row = [SGKaraokeLine new];
+            row.words = words;
+            row.timing = SGKaraokeTimingNone;
+            SGRKaraokeLineView *view = [[SGRKaraokeLineView alloc] initWithLine:row width:width style:style under:nil
+                                                                       blurred:NO sweepsEstimates:NO];
+            [view showPlain];
+            view.userInteractionEnabled = NO;
+            [_scroll addSubview:view];
+            [rows addObject:view];
+        }
+        _inlineCredits = rows;
+    }
+    _inlineCreditRoom = 0;
+    for (UIView *row in _inlineCredits) _inlineCreditRoom += row.bounds.size.height + _lineGap;
+}
+
+- (void)placeInlineCreditsPreservingOffset:(BOOL)preserveOffset {
+    if (!_tops.count) return;
+    CGFloat width = MAX(self.bounds.size.width - 2 * _margin, 1);
+    BOOL hasHeading = [self hasInlineCreditHeading];
+    NSInteger openBreak = _browsing ? _browseBreak : _openBreak;
+    NSInteger following = hasHeading ? 1 : 0;
+    CGFloat top = [self topOfLine:following] - (openBreak == following ? [self breakRoom] : 0);
+    for (SGRKaraokeLineView *view in [_inlineCredits reverseObjectEnumerator]) {
+        CGFloat height = view.bounds.size.height;
+        top -= height + _lineGap;
+        view.frame = CGRectMake(_margin, top, width, height);
+        view.hidden = !_showing;
+    }
+    // With a heading, the credit fits in the gap inside the stack. Otherwise extend its top.
+    CGFloat extra = !hasHeading && _inlineCredits.count ? MAX(0, 16 + _inlineCreditRoom - self.bounds.size.height * kAnchor) : 0;
+    CGFloat lastTop = [self stackTopOfLine:_tops.count - 1] + (openBreak >= 0 ? [self breakRoom] : 0);
+    UIEdgeInsets insets = UIEdgeInsetsMake(_focusTop + extra, 0, MAX(0, lastTop - _focusTop), 0);
+    if (!UIEdgeInsetsEqualToEdgeInsets(_scroll.contentInset, insets)) {
+        CGPoint offset = _scroll.contentOffset;
+        _scroll.contentInset = insets;
+        if (preserveOffset && !CGPointEqualToPoint(_scroll.contentOffset, offset) && !_scroll.dragging && !_scroll.decelerating) {
+            CGFloat limit = MAX(-insets.top, _scroll.contentSize.height - _scroll.bounds.size.height + insets.bottom);
+            offset.y = MIN(MAX(offset.y, -insets.top), limit);
+            _scroll.contentOffset = offset;
+        }
+    }
+}
+
+// A late credit also updates during a manual browse, including an untimed page which will remain
+// browsing. Keep its frozen focus and only shift the views on either side of the new gap.
+- (void)updateInlineCreditsDuringBrowse {
+    if (!_tops.count) return;
+    CGFloat previousRoom = _inlineCreditRoom;
+    [self prepareInlineCredits];
+    if ([self hasInlineCreditHeading] && previousRoom != _inlineCreditRoom) {
+        CGFloat change = _inlineCreditRoom - previousRoom;
+        CGFloat focusShift = _placedFocusIndex > 0 ? change : 0;
+        _focusTop += focusShift;
+        for (NSNumber *key in _shown) {
+            UIView *line = _shown[key];
+            CGPoint point = line.center;
+            point.y += (key.integerValue > 0 ? change : 0) - focusShift;
+            line.center = point;
+        }
+        if (_dots.superview && _browseBreak >= 0) {
+            CGPoint point = _dots.center;
+            point.y += (_browseBreak > 0 ? change : 0) - focusShift;
+            _dots.center = point;
+        }
+        [self placeCreditAnimated:NO];
+        _sightArrangement = NSUIntegerMax;
+        [self showLinesInSight];
+    }
+    [self placeInlineCreditsPreservingOffset:YES];
 }
 
 // The credit, under the last line as Spotify's and Apple Music's are: it moves with the stack, so it is seen at the
@@ -2373,7 +2468,8 @@ static BOOL anyUntranslated(NSArray<SGKaraokeLine *> *lines) {
     NSInteger openBreak = _browsing ? _browseBreak : _openBreak;
     CGFloat width = MAX(self.bounds.size.width - 2 * _margin, 0);
     CGSize size = [_credit sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)];
-    CGFloat top = anchor + _stackEnd - _focusTop + (openBreak >= 0 ? [self breakRoom] : 0) + kCreditGap;
+    CGFloat top = anchor + _stackEnd + ([self hasInlineCreditHeading] ? _inlineCreditRoom : 0)
+                - _focusTop + (openBreak >= 0 ? [self breakRoom] : 0) + kCreditGap;
     CGRect frame = CGRectMake(_margin, top, MIN(ceil(size.width), width), ceil(size.height));
     if (CGRectEqualToRect(_credit.frame, frame)) return;
     if (!animated || _credit.hidden) {
@@ -2424,8 +2520,14 @@ static BOOL anyUntranslated(NSArray<SGKaraokeLine *> *lines) {
 
 - (NSArray *)accessibilityElements {
     NSMutableArray *elements = [NSMutableArray array];
-    if (!_songwritingCredit.hidden && CGRectIntersectsRect(_scroll.bounds, _songwritingCredit.frame)) [elements addObject:_songwritingCredit];
-    for (NSNumber *key in [[_shown allKeys] sortedArrayUsingSelector:@selector(compare:)]) [elements addObject:_shown[key]];
+    BOOL hasHeading = [self hasInlineCreditHeading];
+    if (hasHeading && _shown[@0]) [elements addObject:_shown[@0]];
+    for (UIView *row in _inlineCredits) {
+        if (!row.hidden && CGRectIntersectsRect(_scroll.bounds, row.frame)) [elements addObject:row];
+    }
+    for (NSNumber *key in [[_shown allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+        if (!hasHeading || key.integerValue != 0) [elements addObject:_shown[key]];
+    }
     if (_extrasBox && !_extrasBox.hidden) [elements addObject:_extrasBox];
     if (!_credit.hidden) [elements addObject:_credit];
     if (_sing && !_sing.hidden) [elements addObject:_sing];
@@ -2444,7 +2546,7 @@ static BOOL anyUntranslated(NSArray<SGKaraokeLine *> *lines) {
     self.hidden = !showing;
     if (showing && !_browsing) _scroll.contentOffset = CGPointZero;
     _credit.hidden = !showing || !_credit.text.length;
-    _songwritingCredit.hidden = !showing || !_songwritingCredit.text.length;
+    for (UIView *row in _inlineCredits) row.hidden = !showing;
     for (UIView *sibling in self.superview.subviews) {
         if (sibling != self) sibling.alpha = showing ? 0 : 1;
     }
@@ -2523,10 +2625,12 @@ static BOOL anyUntranslated(NSArray<SGKaraokeLine *> *lines) {
     [self setShowing:_tops != nil];
     if (!_sample && _lines) {
         NSString *credit = SGLyricsSongwritingCredit(track);
-        if (credit != _songwritingCredit.text && ![credit isEqualToString:_songwritingCredit.text]) {
-            _songwritingCredit.text = credit;
-            _songwritingCredit.hidden = !_showing || !credit.length;
-            [self setNeedsLayout];
+        if (credit != _inlineCreditText && ![credit isEqualToString:_inlineCreditText]) {
+            _inlineCreditText = credit;
+            for (UIView *row in _inlineCredits) [row removeFromSuperview];
+            _inlineCredits = nil;
+            if (_browsing) [self updateInlineCreditsDuringBrowse];
+            else [self placeLinesAnimated:NO];
         }
     }
     // The source is settled a moment after the lines are, so it is asked for until it answers.
