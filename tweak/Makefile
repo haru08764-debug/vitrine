@@ -25,8 +25,8 @@ TWEAK_NAME := spotifyglass
 # Every source under Sources/, so a new feature needs no Makefile edit. Shared/Flags/SGFlagList.m
 # is generated from the IPA by scripts/extract-flags.py.
 spotifyglass_FILES := $(shell find Sources -name '*.m' -o -name '*.x' -o -name '*.swift' | sort)
-# Do not ship the experimental duplicate checker or its automatic sheet diagnostics.
-spotifyglass_FILES := $(filter-out Sources/Shared/DupWarn/% Sources/Diagnostics/SGPasteDump.m,$(spotifyglass_FILES))
+# DIAGNOSTIC BUILD ONLY (do not merge): DupWarn, sheet diagnostics and the save-location probe ride along.
+#spotifyglass_FILES := $(filter-out Sources/Shared/DupWarn/% Sources/Diagnostics/SGPasteDump.m,$(spotifyglass_FILES))
 spotifyglass_CFLAGS := -fobjc-arc -ISources -DSG_VERSION=\"$(SG_VERSION)\"
 # The phone driver (Diagnostics/Driver.m) goes only into builds that carry FLEX: scripts/pipeline.sh sets
 # SG_DRIVER=1 for those, and every other build (make release, the release workflow's .deb) leaves it out.
