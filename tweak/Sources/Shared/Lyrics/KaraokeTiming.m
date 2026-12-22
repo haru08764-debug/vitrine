@@ -8,6 +8,7 @@
 - (id)copyWithZone:(NSZone *)zone {
     SGKaraokeLine *copy = [SGKaraokeLine new];
     copy.words = _words;
+    copy.providerHeading = _providerHeading;
     copy.start = _start;
     copy.end = _end;
     copy.voice = _voice;
