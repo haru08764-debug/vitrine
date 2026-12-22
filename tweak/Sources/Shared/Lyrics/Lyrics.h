@@ -66,6 +66,8 @@ typedef NS_ENUM(NSUInteger, SGKaraokeAlign) {
 // built; a translation set on the copy leaves the original as it was.
 @interface SGKaraokeLine : NSObject <NSCopying>
 @property (nonatomic, copy) NSArray<SGKaraokeWord *> *words;
+// A provider-confirmed title/artist heading, not a guessed lyric based on its spelling.
+@property (nonatomic) BOOL providerHeading;
 @property (nonatomic) NSInteger start, end;
 // The voice singing the line, named as the source names it ("v1", "v2"), nil when it names none.
 // SGKaraokeAlignVoices turns these into alignments; nothing else reads it.

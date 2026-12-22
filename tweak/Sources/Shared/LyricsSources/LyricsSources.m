@@ -187,15 +187,43 @@ static NSString *displayCreditName(const char *value) {
            [name rangeOfString:letters options:NSRegularExpressionSearch].location != NSNotFound ? name : nil;
 }
 
+// Cut only a confirmed heading's trailing performer reading. Kept words keep their original
+// timing, including a partially trimmed last word; the regular lyric body is not copied.
+static SGKaraokeLine *headingWithPrefix(SGKaraokeLine *line, NSUInteger length) {
+    NSMutableArray<SGKaraokeWord *> *words = [NSMutableArray array];
+    NSUInteger used = 0;
+    for (SGKaraokeWord *word in line.words) {
+        if (used && !word.joined) used++;
+        if (used >= length) break;
+        NSUInteger take = MIN(word.text.length, length - used);
+        if (take == word.text.length) [words addObject:word];
+        else {
+            SGKaraokeWord *last = [SGKaraokeWord new];
+            last.text = [word.text substringToIndex:take];
+            last.start = word.start;
+            last.end = word.end;
+            last.joined = word.joined;
+            [words addObject:last];
+        }
+        used += take;
+    }
+    SGKaraokeLine *copy = [line copy];
+    copy.words = words;
+    return copy;
+}
+
 // Discard only a labeled credit block at the beginning of KuGou's parsed result.
-// An exact title or title/performer line may precede it and is not altered.
+// An exact title or title/performer line can precede it. Drop only an extra trailing Katakana
+// reading on that heading, never part of the track's official artist name or a sung lyric.
 static void stripKuGouCreditPreamble(SGLyricsResult *result, SGLyricsQuery *query) {
     NSArray<SGKaraokeLine *> *lines = result.karaokeLines;
     if (lines.count < 2) return;
     NSString *(^textAt)(NSUInteger) = ^NSString *(NSUInteger index) {
         return [SGKaraokeLineText(lines[index]) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     };
-    NSString *title = query.title ?: @"", *artist = query.artist ?: @"", *first = textAt(0);
+    NSString *title = query.title ?: @"", *artist = query.artist ?: @"";
+    NSString *first = SGKaraokeLineText(lines.firstObject);
+    NSRange reading = NSMakeRange(NSNotFound, 0);
     BOOL hasTitle = NO;
     if (title.length) {
         NSString *titleKey = SGLyricsMatchKey(title);
@@ -203,8 +231,22 @@ static void stripKuGouCreditPreamble(SGLyricsResult *result, SGLyricsQuery *quer
         NSArray<NSString *> *parts = [first componentsSeparatedByString:@"-"];
         if (!hasTitle && titleKey.length && artist.length && parts.count == 2 &&
             [SGLyricsMatchKey(parts[0]) isEqualToString:titleKey]) {
-            NSString *performer = [[parts[1] componentsSeparatedByString:@" ("] firstObject];
-            hasTitle = [SGLyricsMatchKey(performer) isEqualToString:SGLyricsMatchKey(artist)];
+            NSString *artistKey = SGLyricsMatchKey(artist);
+            NSString *performer = parts[1];
+            hasTitle = artistKey.length && [SGLyricsMatchKey(performer) isEqualToString:artistKey];
+            if (artistKey.length && !hasTitle) {
+                NSString *kana = @"\\h*\\p{Katakana}[\\p{Katakana}ー･・\\p{M}\\h]*";
+                NSString *pattern = [NSString stringWithFormat:@"\\h*(?:\\(%@\\)|（%@）)\\s*\\z", kana, kana];
+                NSRange suffix = [performer rangeOfString:pattern options:NSRegularExpressionSearch];
+                if (suffix.location != NSNotFound && [SGLyricsMatchKey([performer substringToIndex:suffix.location]) isEqualToString:artistKey]) {
+                    hasTitle = YES;
+                    reading = NSMakeRange(first.length - performer.length + suffix.location, suffix.length);
+                } else {
+                    // Keep the existing heading recognition for other notes, without editing them.
+                    NSString *base = [[performer componentsSeparatedByString:@" ("] firstObject];
+                    hasTitle = [SGLyricsMatchKey(base) isEqualToString:artistKey];
+                }
+            }
         }
     }
     NSUInteger begin = hasTitle ? 1 : 0;
@@ -237,7 +279,11 @@ static void stripKuGouCreditPreamble(SGLyricsResult *result, SGLyricsQuery *quer
     }
     NSUInteger end = begin + drop;
     NSArray<SGKaraokeLine *> *body = [lines subarrayWithRange:NSMakeRange(end, lines.count - end)];
-    result.karaokeLines = hasTitle ? [@[lines.firstObject] arrayByAddingObjectsFromArray:body] : body;
+    if (hasTitle) {
+        SGKaraokeLine *heading = reading.location == NSNotFound ? [lines.firstObject copy] : headingWithPrefix(lines.firstObject, reading.location);
+        heading.providerHeading = YES;
+        result.karaokeLines = [@[heading] arrayByAddingObjectsFromArray:body];
+    } else result.karaokeLines = body;
     NSArray<NSNumber *> *starts;
     NSArray<NSString *> *texts;
     SGLyricsPageLines(result.karaokeLines, &starts, &texts);
