@@ -1,6 +1,7 @@
 #import "Core/SGLog.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "Core/SGCore.h"
+#import "Settings/SGPageStyle.h"
 #import "About.h"
 #import "Redesigned/Player/Player.h"
 
