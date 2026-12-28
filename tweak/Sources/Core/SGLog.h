@@ -2,8 +2,8 @@
 #import <os/log.h>
 
 // %{public}s so idevicesyslog on the Mac sees the text instead of <private>.
-// The last lines are kept in memory in every build, for Share diagnostics (the system log read-back can come
-// back empty) and, with the phone driver (SG_DRIVER, Diagnostics/Driver.m), for its log and wait commands.
+// The last lines are kept in memory in every build, for the phone driver (SG_DRIVER, Diagnostics/Driver.m)
+// and its log and wait commands.
 #define SGLog(fmt, ...) do { \
     NSString *sg_log_line_ = [NSString stringWithFormat:(fmt), ##__VA_ARGS__]; \
     os_log_with_type(OS_LOG_DEFAULT, OS_LOG_TYPE_DEFAULT, "[spotifyglass] %{public}s", sg_log_line_.UTF8String); \
