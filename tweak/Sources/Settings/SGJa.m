@@ -485,7 +485,6 @@ static NSDictionary<NSString *, NSString *> *SGJaTable(void) {
             @"Shake your head": @"首を振る",
             @"Share": @"共有",
             @"Share button in the header": @"ヘッダーの共有ボタン",
-            @"Share diagnostics": @"診断情報を共有",
             @"Sheet style player": @"シート型プレーヤー",
             @"Shelves": @"ホームのセクション",
             @"Shortcuts": @"ショートカット",
