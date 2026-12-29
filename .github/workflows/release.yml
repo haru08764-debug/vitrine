@@ -41,7 +41,11 @@ jobs:
           submodules: recursive
 
       - name: Install tools
-        run: brew install make dpkg ldid
+        run: |
+          if [[ "${RUNNER_ARCH:-}" == X64 && -L /usr/local/bin/openssl && "$(readlink /usr/local/bin/openssl)" == /usr/local/opt/openssl@1.1/bin/openssl ]]; then
+            unlink /usr/local/bin/openssl
+          fi
+          brew install make dpkg ldid
 
       # The flag table is read out of Spotify's binary (make flags), so it comes from a secret
       # instead of an IPA: gzip -9c tweak/Sources/Shared/Flags/SGFlagList.m | base64 | gh secret set SG_FLAG_LIST
