@@ -2,7 +2,8 @@
 //
 // The duplicate warning cannot be built before one fact is known: does the add-to-playlist sheet's row
 // model carry the playlist's URI? This reads the sheet's row models (declared object ivars only, three
-// levels deep, never an accessor) and logs one short line per row for the first rows of a sheet. It
+// levels deep, never an accessor) and logs one short line per row for the first rows of a sheet. The
+// row label is reduced to its length and a fingerprint, so no playlist name is ever written. It
 // draws nothing, copies nothing and sends nothing.
 //
 // Reading it after a build: Mod page > Share diagnostics, the "log, kept in memory" section, the lines
@@ -78,6 +79,15 @@ static NSString *sgsp_ivars(id object) {
     return [parts componentsJoinedByString:@" "];
 }
 
+// The row label is the playlist's name, so the log keeps only its length and a fingerprint:
+// enough to tell rows apart within one log, nothing that names a playlist.
+static NSString *sgsp_fnv(NSString *text) {
+    const char *bytes = text.UTF8String ?: "";
+    uint64_t hash = 1469598103934665603ULL;
+    for (const char *p = bytes; *p; p++) { hash ^= (unsigned char)*p; hash *= 1099511628211ULL; }
+    return [NSString stringWithFormat:@"%016llx", (unsigned long long)hash];
+}
+
 static void sgsp_row(id binder, UITableViewCell *cell, NSUInteger row) {
     id model = nil;
     const char *encoding = NULL;
@@ -91,8 +101,9 @@ static void sgsp_row(id binder, UITableViewCell *cell, NSUInteger row) {
     NSMutableArray<NSString *> *hits = [NSMutableArray array];
     NSUInteger budget = 300;
     sgsp_walk(binder, @"binder", 0, hits, &budget);
-    SGLog(@"sheetprobe: row %lu \"%@\" binder=%s model=%s ivars=[%@] uris=[%@]",
-          (unsigned long)row, cell.accessibilityLabel ?: @"-",
+    NSString *label = cell.accessibilityLabel;
+    SGLog(@"sheetprobe: row %lu label=len:%lu fnv:%@ binder=%s model=%s ivars=[%@] uris=[%@]",
+          (unsigned long)row, (unsigned long)label.length, sgsp_fnv(label),
           binder ? class_getName(object_getClass(binder)) : "nil",
           model ? class_getName(object_getClass(model)) : (encoding ? encoding : "no-viewModel"),
           sgsp_ivars(binder), hits.count ? [hits componentsJoinedByString:@","] : @"-");
