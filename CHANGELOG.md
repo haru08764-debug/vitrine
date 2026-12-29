@@ -6,12 +6,6 @@
 ### Features
 
 * cover accent color and notification declarations ([681157f](https://github.com/haru08764-debug/vitrine/commit/681157f9ab9cdfd39925ca316f7cc6e28fc4fb2b))
-* duplicate song warning on the add-to-playlist sheet (experimental) [1/3] ([0765a86](https://github.com/haru08764-debug/vitrine/commit/0765a86b7851eb25a14279396b3ea8ba8d2fa8f3))
-* duplicate song warning on the add-to-playlist sheet (experimental) [1/3] ([2c1b6e8](https://github.com/haru08764-debug/vitrine/commit/2c1b6e823aa2875c850e1a5011790fa1a49a92a2))
-* duplicate song warning on the add-to-playlist sheet (experimental) [2/3] ([b8be895](https://github.com/haru08764-debug/vitrine/commit/b8be895f45f89d70e18b002f2f04331c03f7fec6))
-* duplicate song warning on the add-to-playlist sheet (experimental) [2/3] ([53b13c8](https://github.com/haru08764-debug/vitrine/commit/53b13c86f143d61a22c183a5e040532451e8bdf3))
-* duplicate song warning on the add-to-playlist sheet (experimental) [3/3] ([9dceb66](https://github.com/haru08764-debug/vitrine/commit/9dceb66589cf7d31502c03b6bbbb2a50dc955dd1))
-* duplicate song warning on the add-to-playlist sheet (experimental) [3/3] ([1132672](https://github.com/haru08764-debug/vitrine/commit/1132672e482b40d09d5b6ecf15d6d858d50af51d))
 * follow the cover is a switch that is on until switched off ([092049d](https://github.com/haru08764-debug/vitrine/commit/092049d4a02dc455dc646342d18ba242b5e4560f))
 * follow the cover is on by default and tells the landscape screen ([4483859](https://github.com/haru08764-debug/vitrine/commit/4483859620610dc73bbf1bbab881e07c9e57c508))
 * hide the action buttons beside the song title ([7c77aa4](https://github.com/haru08764-debug/vitrine/commit/7c77aa42fbf0aa0eb31522e3ae4619d4ace400a7))
@@ -24,7 +18,6 @@
 * lyrics font, large lyrics and landscape blur settings (declarations) ([dc3feb6](https://github.com/haru08764-debug/vitrine/commit/dc3feb66679083602d5e8d35b6c5e66150eb7eec))
 * lyrics page rows for font, large lyrics and blurred background ([13ac80f](https://github.com/haru08764-debug/vitrine/commit/13ac80fd42ea6e97fab18193c8fa44abed055d3a))
 * songwriting credits inline with lyrics ([e868aa3](https://github.com/haru08764-debug/vitrine/commit/e868aa3fd1f684287ce96e341016f594ce244b52))
-* take the diagnostics report off the Mod page ([0acc81b](https://github.com/haru08764-debug/vitrine/commit/0acc81b7d6ef74ba4f6035b06cbb4ff01494621d))
 * the landscape cover dissolves into the lines' side ([ce43930](https://github.com/haru08764-debug/vitrine/commit/ce43930f5af12f907620aff26cf5f9deff030ae4))
 * the landscape cover plays the track's moving artwork ([03ff1b8](https://github.com/haru08764-debug/vitrine/commit/03ff1b8bd4631e3d883120421379c1c54b65e086))
 * the landscape screen follows the cover color, blurs its background on request, changes tracks smoothly and seeks from the bar ([72e2de4](https://github.com/haru08764-debug/vitrine/commit/72e2de4b727cb7c26a74f0fc43143f58633176c1))
@@ -45,12 +38,6 @@
 
 ### Reverts
 
-* bring back the diagnostics report's builder ([3fbfc95](https://github.com/haru08764-debug/vitrine/commit/3fbfc9581d6a98d00efaa7cc7c6c26a6705d8f0d))
-* bring back the diagnostics report's declaration ([d72c0bd](https://github.com/haru08764-debug/vitrine/commit/d72c0bd9e50a235402bb082cd4fc2118db37ebe6))
-* bring back the diagnostics report's Japanese label ([12e354d](https://github.com/haru08764-debug/vitrine/commit/12e354d09feeeaa9e9bb0ca968a1c10a6a9e7f98))
-* bring back the Mod page's diagnostics report row ([29b6e8f](https://github.com/haru08764-debug/vitrine/commit/29b6e8f13deda7eccd5faeade87e7b2dedb036a2))
-* the kept log's comment names the diagnostics report again ([f17211e](https://github.com/haru08764-debug/vitrine/commit/f17211e18915c669201bfa3afbecee8216656c34))
-* the kept log's comment names the diagnostics report again ([a3c86de](https://github.com/haru08764-debug/vitrine/commit/a3c86defd24749d4f7e6672afa5e6f94202ddc51))
 
 ## [1.0.0-beta.16](https://github.com/haru08764-debug/vitrine/compare/v1.0.0-beta.15...v1.0.0-beta.16) (2026-12-02)
 
