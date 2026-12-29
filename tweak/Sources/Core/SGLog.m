@@ -1,7 +1,7 @@
 #import "SGLog.h"
 #import <os/lock.h>
 
-// The last lines, for the phone driver. They come from any thread, so a lock, never the main queue.
+// The last lines, for Share diagnostics and the phone driver. They come from any thread, so a lock, never the main queue.
 static const NSUInteger kRemembered = 2000;
 static os_unfair_lock sg_logLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableArray<NSDictionary *> *sg_logLines;
